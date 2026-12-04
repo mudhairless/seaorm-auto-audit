@@ -31,7 +31,7 @@ use serde_json::Value as Json;
 
 use crate::auditable::Auditable;
 use crate::audits;
-use crate::context::{is_suspended, with_context};
+use crate::context::{current_comment, is_suspended, with_context};
 use crate::id::AuditId;
 use crate::record::{AuditAction, AuditRecord};
 use crate::redact;
@@ -289,7 +289,7 @@ pub(crate) fn build_record(
         ip_address: None,
         url: None,
         user_agent: None,
-        comment: None,
+        comment: current_comment(),
     }
     .with_request_metadata(request.as_ref()))
 }
@@ -366,6 +366,8 @@ where
 ///
 /// `comment` says why the read happened, in the caller's words; it is what
 /// tells a deliberate viewing apart from a row surfacing in search results.
+/// An explicit comment wins; when no explicit comment is given, the ambient
+/// [`scope_comment`](crate::scope_comment) value is used, if one is in scope.
 /// `fetched` optionally records what the read exposed: a JSON object whose
 /// keys name the columns, stored as the record's after content. The values
 /// are the caller's choice (the observed values, or `null` for
@@ -401,7 +403,9 @@ where
 /// the page of search results actually displayed, not every row the search
 /// matched. `comment` and `fetched` are stored on every record in the
 /// batch, so a batch `fetched` should name columns with `null` values;
-/// per-row values belong to single [`record_read`] calls.
+/// per-row values belong to single [`record_read`] calls. An explicit
+/// comment wins; when no explicit comment is given, the ambient
+/// [`scope_comment`](crate::scope_comment) value is used, if one is in scope.
 ///
 /// # Errors
 ///
@@ -448,7 +452,9 @@ where
             None,
             fetched.clone(),
         )?;
-        record.comment = comment.map(ToOwned::to_owned);
+        if let Some(comment) = comment {
+            record.comment = Some(comment.to_owned());
+        }
         records.push(record);
     }
     write_records(db, &records).await

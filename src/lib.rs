@@ -108,8 +108,8 @@ pub use auditable::Auditable;
 pub use audits::Entity as Audits;
 pub use bulk::{delete_by_id, delete_many, insert_many, update_many};
 pub use context::{
-    NO_SCOPE, RequestMetadata, current_request_metadata, current_user_id, scope, scope_suspended,
-    scope_with_request,
+    NO_SCOPE, RequestMetadata, current_request_metadata, current_user_id, scope, scope_comment,
+    scope_suspended, scope_with_request,
 };
 pub use hooks::{
     after_delete, after_save, before_delete, before_save, record_read, record_reads, write_record,

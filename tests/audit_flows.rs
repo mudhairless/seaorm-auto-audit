@@ -11,7 +11,9 @@ use sea_orm::{
     ActiveValue::{NotSet, Set, Unchanged},
     DbBackend, DbErr, MockDatabase, MockExecResult, TransactionTrait, Value,
 };
-use seaorm_auto_audit::{REDACTED, after_save, before_save, scope, scope_suspended, write_records};
+use seaorm_auto_audit::{
+    REDACTED, after_save, before_save, scope, scope_comment, scope_suspended, write_records,
+};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -1306,4 +1308,424 @@ async fn an_update_that_changes_nothing_writes_no_audit_row() {
         .flat_map(|transaction| transaction.statements().iter())
         .any(|statement| statement.sql.contains("audits"));
     assert!(!audited, "a no-change update writes no audit row");
+}
+
+#[tokio::test]
+async fn a_hook_create_inside_scope_comment_stamps_the_comment() {
+    let id = Uuid::new_v4();
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([[user(id)]])
+        .append_exec_results([MockExecResult {
+            rows_affected: 1,
+            ..Default::default()
+        }])
+        .into_connection();
+
+    scope(Some(Uuid::new_v4().into()), async {
+        scope_comment("subscription sync", async {
+            ActiveModel {
+                id: Set(id),
+                name: Set("Ada".to_owned()),
+                email: Set(None),
+                password_hash: Set(None),
+                age: Set(36),
+            }
+            .insert(&db)
+            .await
+            .expect("the insert should succeed");
+        })
+        .await;
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(
+        bindings["comment"],
+        Value::String(Some("subscription sync".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_hook_update_inside_scope_comment_stamps_the_comment() {
+    let id = Uuid::new_v4();
+    let mut after = user(id);
+    after.name = "Grace".to_owned();
+    after.age = 37;
+
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([[user(id)]])
+        .append_query_results([[after.clone()]])
+        .append_exec_results([MockExecResult {
+            rows_affected: 1,
+            ..Default::default()
+        }])
+        .into_connection();
+
+    scope(Some(Uuid::new_v4().into()), async {
+        scope_comment("name change", async {
+            ActiveModel {
+                id: Unchanged(id),
+                name: Set("Grace".to_owned()),
+                email: NotSet,
+                password_hash: NotSet,
+                age: Set(37),
+            }
+            .update(&db)
+            .await
+            .expect("the update should succeed");
+        })
+        .await;
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(
+        bindings["comment"],
+        Value::String(Some("name change".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_hook_delete_inside_scope_comment_stamps_the_comment() {
+    let id = Uuid::new_v4();
+
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([[user(id)]])
+        .append_exec_results([
+            MockExecResult {
+                rows_affected: 1,
+                ..Default::default()
+            },
+            MockExecResult {
+                rows_affected: 1,
+                ..Default::default()
+            },
+        ])
+        .into_connection();
+
+    scope(Some(Uuid::new_v4().into()), async {
+        scope_comment("account removed", async {
+            ActiveModel {
+                id: Unchanged(id),
+                name: NotSet,
+                email: NotSet,
+                password_hash: NotSet,
+                age: NotSet,
+            }
+            .delete(&db)
+            .await
+            .expect("the delete should succeed");
+        })
+        .await;
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(
+        bindings["comment"],
+        Value::String(Some("account removed".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn insert_many_inside_scope_comment_stamps_the_comment() {
+    let ids: Vec<Uuid> = (0..2).map(|_| Uuid::new_v4()).collect();
+    let rows: Vec<_> = ids.iter().map(|id| user(*id)).collect();
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([rows.clone(), rows])
+        .append_exec_results([
+            MockExecResult {
+                rows_affected: 2,
+                ..Default::default()
+            },
+            MockExecResult {
+                rows_affected: 2,
+                ..Default::default()
+            },
+        ])
+        .into_connection();
+
+    let models: Vec<ActiveModel> = ids
+        .iter()
+        .map(|id| ActiveModel {
+            id: Set(*id),
+            name: Set("Ada".to_owned()),
+            email: Set(None),
+            password_hash: Set(None),
+            age: Set(36),
+        })
+        .collect();
+
+    scope(None, async {
+        scope_comment("bulk import", async {
+            seaorm_auto_audit::insert_many::<Entity, _, _>(&db, models)
+                .await
+                .expect("the bulk insert should succeed");
+        })
+        .await;
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(
+        bindings["comment"],
+        Value::String(Some("bulk import".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn update_many_inside_scope_comment_stamps_the_comment() {
+    let id = Uuid::new_v4();
+    let mut after = user(id);
+    after.name = "Grace".to_owned();
+
+    let db = MockDatabase::new(DbBackend::Postgres)
+        // the before-read
+        .append_query_results([[user(id)]])
+        // the read-back after the update
+        .append_query_results([[after]])
+        .append_exec_results([
+            MockExecResult {
+                rows_affected: 1,
+                ..Default::default()
+            },
+            MockExecResult {
+                rows_affected: 1,
+                ..Default::default()
+            },
+        ])
+        .into_connection();
+
+    let values = ActiveModel {
+        id: NotSet,
+        name: Set("Grace".to_owned()),
+        email: NotSet,
+        password_hash: NotSet,
+        age: NotSet,
+    };
+
+    scope(None, async {
+        scope_comment("bulk rename", async {
+            seaorm_auto_audit::update_many::<Entity, _>(&db, sea_orm::Condition::all(), values)
+                .await
+                .expect("the bulk update should succeed");
+        })
+        .await;
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(
+        bindings["comment"],
+        Value::String(Some("bulk rename".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn delete_many_inside_scope_comment_stamps_the_comment() {
+    let id = Uuid::new_v4();
+
+    let db = MockDatabase::new(DbBackend::Postgres)
+        // the before-read
+        .append_query_results([[user(id)]])
+        .append_exec_results([
+            MockExecResult {
+                rows_affected: 1,
+                ..Default::default()
+            },
+            MockExecResult {
+                rows_affected: 1,
+                ..Default::default()
+            },
+        ])
+        .into_connection();
+
+    scope(None, async {
+        scope_comment("bulk purge", async {
+            seaorm_auto_audit::delete_many::<Entity, _>(&db, sea_orm::Condition::all())
+                .await
+                .expect("the bulk delete should succeed");
+        })
+        .await;
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(
+        bindings["comment"],
+        Value::String(Some("bulk purge".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn delete_by_id_inside_scope_comment_stamps_the_comment() {
+    let id = Uuid::new_v4();
+
+    let db = MockDatabase::new(DbBackend::Postgres)
+        // the before-read
+        .append_query_results([[user(id)]])
+        .append_exec_results([
+            MockExecResult {
+                rows_affected: 1,
+                ..Default::default()
+            },
+            MockExecResult {
+                rows_affected: 1,
+                ..Default::default()
+            },
+        ])
+        .into_connection();
+
+    scope(None, async {
+        scope_comment("targeted delete", async {
+            seaorm_auto_audit::delete_by_id::<Entity, _, _>(&db, id)
+                .await
+                .expect("the delete_by_id should succeed");
+        })
+        .await;
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(
+        bindings["comment"],
+        Value::String(Some("targeted delete".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn nested_scope_comment_wrappers_use_the_innermost_comment() {
+    let id = Uuid::new_v4();
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([[user(id)]])
+        .append_exec_results([MockExecResult {
+            rows_affected: 1,
+            ..Default::default()
+        }])
+        .into_connection();
+
+    scope(Some(Uuid::new_v4().into()), async {
+        scope_comment("outer", async {
+            scope_comment("inner", async {
+                ActiveModel {
+                    id: Set(id),
+                    name: Set("Ada".to_owned()),
+                    email: Set(None),
+                    password_hash: Set(None),
+                    age: Set(36),
+                }
+                .insert(&db)
+                .await
+                .expect("the insert should succeed");
+            })
+            .await;
+        })
+        .await;
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(bindings["comment"], Value::String(Some("inner".to_owned())));
+}
+
+#[tokio::test]
+async fn scope_comment_inside_scope_suspended_writes_no_rows() {
+    let id = Uuid::new_v4();
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([[user(id)]])
+        .append_exec_results([MockExecResult {
+            rows_affected: 1,
+            ..Default::default()
+        }])
+        .into_connection();
+
+    scope_suspended(async {
+        scope_comment("should not appear", async {
+            ActiveModel {
+                id: Set(id),
+                name: Set("Ada".to_owned()),
+                email: Set(None),
+                password_hash: Set(None),
+                age: Set(36),
+            }
+            .insert(&db)
+            .await
+            .expect("the insert should succeed");
+        })
+        .await;
+    })
+    .await;
+
+    let log = db.into_transaction_log();
+    let audited = log
+        .iter()
+        .flat_map(|transaction| transaction.statements().iter())
+        .any(|statement| statement.sql.contains("audits"));
+    assert!(!audited, "no audit row should be written");
+}
+
+#[tokio::test]
+async fn scope_suspended_inside_scope_comment_writes_no_rows() {
+    let id = Uuid::new_v4();
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([[user(id)]])
+        .append_exec_results([MockExecResult {
+            rows_affected: 1,
+            ..Default::default()
+        }])
+        .into_connection();
+
+    scope(Some(Uuid::new_v4().into()), async {
+        scope_comment("should not appear", async {
+            scope_suspended(async {
+                ActiveModel {
+                    id: Set(id),
+                    name: Set("Ada".to_owned()),
+                    email: Set(None),
+                    password_hash: Set(None),
+                    age: Set(36),
+                }
+                .insert(&db)
+                .await
+                .expect("the insert should succeed");
+            })
+            .await;
+        })
+        .await;
+    })
+    .await;
+
+    let log = db.into_transaction_log();
+    let audited = log
+        .iter()
+        .flat_map(|transaction| transaction.statements().iter())
+        .any(|statement| statement.sql.contains("audits"));
+    assert!(!audited, "no audit row should be written");
+}
+
+#[tokio::test]
+async fn write_record_inside_scope_comment_keeps_the_record_as_built() {
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_exec_results([MockExecResult {
+            rows_affected: 1,
+            ..Default::default()
+        }])
+        .into_connection();
+
+    let mut record = seaorm_auto_audit::AuditRecord::new(
+        "users",
+        Uuid::new_v4(),
+        seaorm_auto_audit::AuditAction::Update,
+    );
+    record.after_content = Some(json!({"name": "Grace"}));
+
+    scope_comment("should not leak", async {
+        seaorm_auto_audit::write_record(&db, record)
+            .await
+            .expect("the record should be written");
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(bindings["comment"], Value::String(None));
 }

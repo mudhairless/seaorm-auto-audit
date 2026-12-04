@@ -21,6 +21,8 @@ tokio::task_local! {
     static ACTOR: AuditContext;
     /// Whether auditing is suspended for the current scope.
     static SUSPENDED: bool;
+    /// The comment stamped on audit rows written in the current scope.
+    static COMMENT: String;
 }
 
 /// The request details recorded on an audit row.
@@ -149,6 +151,29 @@ where
 
 pub(crate) fn is_suspended() -> bool {
     SUSPENDED.try_with(|s| *s).unwrap_or(false)
+}
+
+/// Run `fut` with an audit comment in scope.
+///
+/// The comment is stamped on every audit row the hooks and bulk wrappers
+/// write inside the scope. An explicit comment passed to
+/// [`crate::record_read`] or [`crate::record_reads`] wins over the scope
+/// value.
+///
+/// Like the actor scope, the comment is task-local: it does not cross a
+/// `tokio::spawn`. Code spawned inside a commented scope is audited without
+/// the comment unless it scopes its own.
+///
+/// Nested `scope_comment` wrappers: the innermost comment wins.
+pub async fn scope_comment<F>(comment: &str, fut: F) -> F::Output
+where
+    F: Future,
+{
+    COMMENT.scope(comment.to_owned(), fut).await
+}
+
+pub(crate) fn current_comment() -> Option<String> {
+    COMMENT.try_with(|c| c.clone()).ok()
 }
 
 /// Run `fut` with an audit context that also carries the request details.

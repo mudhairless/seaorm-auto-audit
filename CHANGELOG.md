@@ -7,6 +7,12 @@ bump could carry a deliberate behavior change, listed under Changed.
 
 ## [Unreleased]
 
+### Added
+
+- `scope_comment` stamps an ambient comment on every audit row the hooks
+  and bulk wrappers write inside the scope. An explicit comment passed to
+  `record_read` or `record_reads` wins over the scope value.
+
 ## [1.0.0] - 2026-10-28
 
 First stable release. The public API as reviewed for 1.0 is the

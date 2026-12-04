@@ -195,6 +195,19 @@ seaorm_auto_audit::scope(Some(user_id.into()), next.run(req)).await;
 seaorm_auto_audit::scope(None, run_job().await).await;
 ```
 
+`scope_comment` stamps a comment on every audit row the hooks and bulk
+wrappers write inside the scope:
+
+```rust
+seaorm_auto_audit::scope_comment("subscription sync", async {
+    seaorm_auto_audit::scope(None, run_job().await).await;
+})
+.await;
+```
+
+`scope_suspended` runs writes unaudited (for seeders, imports and backfills)
+as a named scope at the call site.
+
 With the `axum` feature, two middleware helpers are included:
 
 ```rust
@@ -358,12 +371,14 @@ seaorm_auto_audit::record_reads::<users::Entity>(
 A read record is an event, not a state: action `read`, the row, the actor
 and the request, no before or after snapshot of the row. The optional
 comment, in the caller's words, is what tells a deliberate viewing apart
-from a row surfacing in search results. The optional `fetched` object
-records what the read exposed: its keys name the columns (the values are
-the caller's choice, the observed values or `null` for columns-only), and
-it is stored as the record's after content, with any key named by
-`redacted_columns()` or `excluded_columns()` stripped first. A scope is
-required, as for any audit row.
+from a row surfacing in search results. An explicit comment wins; when no
+explicit comment is given, the ambient `scope_comment` value is used, if
+one is in scope. The optional `fetched` object records what the read
+exposed: its keys name the columns (the values are the caller's choice,
+the observed values or `null` for columns-only), and it is stored as the
+record's after content, with any key named by `redacted_columns()` or
+`excluded_columns()` stripped first. A scope is required, as for any audit
+row.
 
 The limitation is plain: only marked reads are logged. A call site the
 application forgets to mark is a silent gap, and no checker can find it,
