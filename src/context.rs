@@ -21,6 +21,8 @@ tokio::task_local! {
     static ACTOR: AuditContext;
     /// Whether auditing is suspended for the current scope.
     static SUSPENDED: bool;
+    /// The comment stamped on audit rows written in the current scope.
+    static COMMENT: String;
 }
 
 /// The request details recorded on an audit row.
@@ -136,10 +138,10 @@ where
 /// `tokio::spawn`. Code spawned inside a suspended scope is audited as
 /// usual (and fails outside an actor scope), not silently suspended.
 ///
-/// Suspension lifts the scope requirement and the attribution, not the
-/// bulk wrappers' own guards: `update_many` still refuses to change a
-/// primary key, and `insert_many` on MySQL still needs an explicit
-/// primary key on every model.
+/// Suspension silences recording, not validation. Inside a suspended scope the
+/// bulk wrappers keep their write-shape guards: `update_many` still rejects a
+/// `Set` primary key, and `insert_many` on MySQL still requires explicit
+/// primary keys on every model.
 pub async fn scope_suspended<F>(fut: F) -> F::Output
 where
     F: Future,
@@ -149,6 +151,29 @@ where
 
 pub(crate) fn is_suspended() -> bool {
     SUSPENDED.try_with(|s| *s).unwrap_or(false)
+}
+
+/// Run `fut` with an audit comment in scope.
+///
+/// The comment is stamped on every audit row the hooks and bulk wrappers
+/// write inside the scope. An explicit comment passed to
+/// [`crate::record_read`] or [`crate::record_reads`] wins over the scope
+/// value.
+///
+/// Like the actor scope, the comment is task-local: it does not cross a
+/// `tokio::spawn`. Code spawned inside a commented scope is audited without
+/// the comment unless it scopes its own.
+///
+/// Nested `scope_comment` wrappers: the innermost comment wins.
+pub async fn scope_comment<F>(comment: &str, fut: F) -> F::Output
+where
+    F: Future,
+{
+    COMMENT.scope(comment.to_owned(), fut).await
+}
+
+pub(crate) fn current_comment() -> Option<String> {
+    COMMENT.try_with(|c| c.clone()).ok()
 }
 
 /// Run `fut` with an audit context that also carries the request details.

@@ -36,7 +36,7 @@ seaorm-auto-audit = "1.0"
 seaorm-auto-audit = { version = "1.0", features = ["axum"] }
 ```
 
-Requires SeaORM 2.0 and Rust 1.94.0 or later.
+Requires SeaORM 2.0.4 or later (2.x) and Rust 1.94.0 or later.
 
 For a runnable end-to-end version, see `examples/basic.rs`
 (`cargo run --example basic`): one entity, a suspended seed write, a
@@ -195,6 +195,19 @@ seaorm_auto_audit::scope(Some(user_id.into()), next.run(req)).await;
 seaorm_auto_audit::scope(None, run_job().await).await;
 ```
 
+`scope_comment` stamps a comment on every audit row the hooks and bulk
+wrappers write inside the scope:
+
+```rust
+seaorm_auto_audit::scope_comment("subscription sync", async {
+    seaorm_auto_audit::scope(None, run_job().await).await;
+})
+.await;
+```
+
+`scope_suspended` runs writes unaudited (for seeders, imports and backfills)
+as a named scope at the call site.
+
 With the `axum` feature, two middleware helpers are included:
 
 ```rust
@@ -290,6 +303,10 @@ looks like a no-op, and nothing says the password was the thing that moved.
 With the rules above, **a redacted column present in an audit row means it
 changed, and no audit row ever holds a hash**.
 
+The marker string is reserved: a real stored value that is literally
+`"[redacted]"` is indistinguishable from a redaction, and an update to or from
+that value is reported as a change.
+
 The names in `redacted_columns()` and `excluded_columns()` are database
 column names (the column's `column_name`), not Rust field names and not
 serde names. Snapshots are keyed by column name, and the lists are
@@ -308,6 +325,49 @@ belongs there, a timestamp or counter that changes on every write, and an
 update that touches only excluded columns writes no audit row. Redaction
 says "this changed, but you may not see it"; exclusion says "this is not
 worth recording".
+
+### Value modifiers
+
+`modified_columns()` declares a per-column transformation for values that
+should be stored in a different form. The key is the database column name,
+the same as the other column lists.
+
+```rust
+impl seaorm_auto_audit::Auditable for users::Entity {
+    fn modified_columns() -> &'static [(&'static str, seaorm_auto_audit::ValueTreatment)] {
+        &[
+            ("password_hash", seaorm_auto_audit::ValueTreatment::Redact),
+            ("email", seaorm_auto_audit::ValueTreatment::Mask { keep_start: 2, keep_end: 2 }),
+            ("ssn", seaorm_auto_audit::ValueTreatment::Base64),
+            ("note", seaorm_auto_audit::ValueTreatment::Custom(|value| {
+                serde_json::json!(value.as_str().map(str::len))
+            })),
+        ]
+    }
+}
+```
+
+`Redact` is the existing redaction behavior: the column is dropped from
+create and delete snapshots, and a change is recorded as the `"[redacted]"`
+marker on both sides of an update. `Mask` keeps the first and last
+characters of the value's string form and replaces the middle with `***`
+(short values become `********`). `Base64` stores the standard base64
+encoding of the value's JSON text. `Custom` stores whatever the function
+returns.
+
+Precedence per column: excluded wins over treated, treated wins over
+redacted, redacted wins over plain storage. A column listed in both
+`modified_columns()` and `redacted_columns()` gets its treatment.
+
+**Only `Redact` guarantees that the original value does not leak.** `Mask`
+leaves the kept edges in the clear. `Base64` is an encoding, not a
+protection; anyone can decode it. A `Custom` function is the caller's
+responsibility. A model that must not leak a value uses `Redact` (or
+`redacted_columns()`).
+
+Update diffing compares the treated values. A change that the treatment
+hides (for example, a change only in the masked middle of a string)
+produces no audit row.
 
 ## Transactions are part of the design
 
@@ -358,12 +418,14 @@ seaorm_auto_audit::record_reads::<users::Entity>(
 A read record is an event, not a state: action `read`, the row, the actor
 and the request, no before or after snapshot of the row. The optional
 comment, in the caller's words, is what tells a deliberate viewing apart
-from a row surfacing in search results. The optional `fetched` object
-records what the read exposed: its keys name the columns (the values are
-the caller's choice, the observed values or `null` for columns-only), and
-it is stored as the record's after content, with any key named by
-`redacted_columns()` or `excluded_columns()` stripped first. A scope is
-required, as for any audit row.
+from a row surfacing in search results. An explicit comment wins; when no
+explicit comment is given, the ambient `scope_comment` value is used, if
+one is in scope. The optional `fetched` object records what the read
+exposed: its keys name the columns (the values are the caller's choice,
+the observed values or `null` for columns-only), and it is stored as the
+record's after content, with any key named by `redacted_columns()` or
+`excluded_columns()` stripped first. A scope is required, as for any audit
+row.
 
 The limitation is plain: only marked reads are logged. A call site the
 application forgets to mark is a silent gap, and no checker can find it,
@@ -373,6 +435,10 @@ agent asked to audit the call sites is a reasonable substitute.)
 
 A step-by-step version of the call-site audit for a coding agent ships
 in [`skills/find-unmarked-reads`](skills/find-unmarked-reads/SKILL.md).
+
+### Manual write records
+
+Writes that bypass the hooks can still be audited. `record_write::<E>(...)` builds snapshots through the entity's pipeline (redaction, exclusions, treatments). `write_record(...)` stores an `AuditRecord` exactly as given.
 
 ## Pruning
 

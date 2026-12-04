@@ -17,7 +17,7 @@
 //! | `ip_address`      | the client address, when the change came from a request |
 //! | `url`             | the request URL, when there was a request               |
 //! | `user_agent`      | the request's `User-Agent`, when it had one             |
-//! | `comment`         | why a read happened (`null` for writes)                 |
+//! | `comment`         | why the change happened: a scope comment for writes, the caller's comment for reads (`null` when none was given) |
 //!
 //! `updated_by_id` and the three request columns are nullable on purpose:
 //! non-HTTP writes (background jobs, webhooks, the signup bootstrap) have no
@@ -68,8 +68,8 @@ pub struct Model {
     /// The `User-Agent` of the request. `None` for machine-made changes.
     #[sea_orm(column_type = "Text", nullable)]
     pub user_agent: Option<String>,
-    /// Why a read happened. `None` for writes, and for reads the caller
-    /// did not explain.
+    /// Why the change happened: a scope comment for writes, the caller's
+    /// comment for reads. `None` when no comment was given.
     #[sea_orm(column_type = "Text", nullable)]
     pub comment: Option<String>,
 }

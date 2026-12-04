@@ -132,3 +132,51 @@ common::real_database_suite!(integer_keys, common::integer_key::Entity, i64);
 // written through this driver. The suite runs on MySQL, whose driver binds
 // u64 to BIGINT UNSIGNED.
 common::real_database_suite!(string_keys, common::string_key::Entity, String);
+
+#[tokio::test]
+async fn the_shipped_audits_default_created_at_round_trips_through_the_entity() {
+    let Some(db) = database().await else {
+        return;
+    };
+
+    let id = Uuid::now_v7();
+    // Insert through the entity without supplying created_at, so the table
+    // default supplies it. This proves the shipped script's default is a value
+    // the entity can parse back.
+    let model = seaorm_auto_audit::audits::ActiveModel {
+        id: sea_orm::ActiveValue::Set(id),
+        created_at: sea_orm::ActiveValue::NotSet,
+        auditable_table: sea_orm::ActiveValue::Set("users".to_owned()),
+        auditable_id: sea_orm::ActiveValue::Set("probe-created-at-default".to_owned()),
+        action: sea_orm::ActiveValue::Set("create".to_owned()),
+        before_content: sea_orm::ActiveValue::NotSet,
+        after_content: sea_orm::ActiveValue::NotSet,
+        updated_by_id: sea_orm::ActiveValue::NotSet,
+        ip_address: sea_orm::ActiveValue::NotSet,
+        url: sea_orm::ActiveValue::NotSet,
+        user_agent: sea_orm::ActiveValue::NotSet,
+        comment: sea_orm::ActiveValue::NotSet,
+    };
+    Audits::insert(model)
+        .exec(&db)
+        .await
+        .expect("the insert using the default created_at should succeed");
+
+    let row = Audits::find()
+        .filter(seaorm_auto_audit::audits::Column::AuditableId.eq("probe-created-at-default"))
+        .one(&db)
+        .await
+        .expect("the row should load through the entity")
+        .expect("the inserted row should exist");
+
+    // The default is an RFC 3339 UTC timestamp with an explicit offset; it must
+    // round-trip.
+    let rendered = row.created_at.to_rfc3339();
+    let round_tripped = chrono::DateTime::parse_from_rfc3339(&rendered)
+        .expect("the stored created_at should round-trip as RFC3339");
+    assert_eq!(round_tripped, row.created_at);
+    assert!(
+        rendered.ends_with("+00:00"),
+        "the default should carry an explicit UTC offset, got {rendered}"
+    );
+}

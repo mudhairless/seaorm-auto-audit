@@ -31,7 +31,7 @@ use serde_json::Value as Json;
 
 use crate::auditable::Auditable;
 use crate::audits;
-use crate::context::{is_suspended, with_context};
+use crate::context::{current_comment, is_suspended, with_context};
 use crate::id::AuditId;
 use crate::record::{AuditAction, AuditRecord};
 use crate::redact;
@@ -65,6 +65,15 @@ where
     C: ConnectionTrait,
 {
     if is_suspended() {
+        return Ok(am);
+    }
+
+    let action = if insert {
+        AuditAction::Create
+    } else {
+        AuditAction::Update
+    };
+    if !E::audited_actions().contains(&action) {
         return Ok(am);
     }
 
@@ -119,21 +128,32 @@ where
     } else {
         AuditAction::Update
     };
-    let redacted = E::redacted_columns();
+    if !E::audited_actions().contains(&action) {
+        return Ok(model);
+    }
+
     let mut after = to_json::<E>(&model)?;
 
     let before = if insert {
-        redact::drop_columns(&mut after, redacted);
-        redact::drop_columns(&mut after, E::excluded_columns());
+        redact::prepare_snapshot(
+            &mut after,
+            E::redacted_columns(),
+            E::excluded_columns(),
+            E::modified_columns(),
+        );
         None
     } else {
         let key = StashKey::for_model::<E>(&model)?;
         let stashed = with_context(|ctx| ctx.stash_take(&key))?;
         match stashed {
             Some(Stashed::Present { mut snapshot, .. }) => {
-                redact::drop_columns(&mut snapshot, E::excluded_columns());
-                redact::drop_columns(&mut after, E::excluded_columns());
-                redact::reconcile(&mut snapshot, &mut after, redacted);
+                redact::prepare_update(
+                    &mut snapshot,
+                    &mut after,
+                    E::redacted_columns(),
+                    E::excluded_columns(),
+                    E::modified_columns(),
+                );
                 if redact::holds_no_change(&snapshot, &after) {
                     // The update set every column to the value it already
                     // had: nothing changed, so there is nothing to audit.
@@ -193,6 +213,9 @@ where
     if is_suspended() {
         return Ok(am);
     }
+    if !E::audited_actions().contains(&AuditAction::Delete) {
+        return Ok(am);
+    }
 
     // Fail before touching the database when there is no scope.
     with_context(|_| ())?;
@@ -226,6 +249,9 @@ where
     if is_suspended() {
         return Ok(am);
     }
+    if !E::audited_actions().contains(&AuditAction::Delete) {
+        return Ok(am);
+    }
 
     let key = StashKey::for_active_model::<E>(&am)?;
     let stashed = with_context(|ctx| ctx.stash_take(&key))?;
@@ -250,10 +276,14 @@ where
         }
     };
 
-    // The action already says the row was removed; the redacted columns would
-    // only repeat what the action says.
-    redact::drop_columns(&mut snapshot, E::redacted_columns());
-    redact::drop_columns(&mut snapshot, E::excluded_columns());
+    // The action already says the row was removed; redacted or treated columns
+    // are transformed or dropped the same as on create.
+    redact::prepare_snapshot(
+        &mut snapshot,
+        E::redacted_columns(),
+        E::excluded_columns(),
+        E::modified_columns(),
+    );
 
     let record = build_record(
         E::default().table_name(),
@@ -289,7 +319,7 @@ pub(crate) fn build_record(
         ip_address: None,
         url: None,
         user_agent: None,
-        comment: None,
+        comment: current_comment(),
     }
     .with_request_metadata(request.as_ref()))
 }
@@ -366,6 +396,8 @@ where
 ///
 /// `comment` says why the read happened, in the caller's words; it is what
 /// tells a deliberate viewing apart from a row surfacing in search results.
+/// An explicit comment wins; when no explicit comment is given, the ambient
+/// [`scope_comment`](crate::scope_comment) value is used, if one is in scope.
 /// `fetched` optionally records what the read exposed: a JSON object whose
 /// keys name the columns, stored as the record's after content. The values
 /// are the caller's choice (the observed values, or `null` for
@@ -401,7 +433,9 @@ where
 /// the page of search results actually displayed, not every row the search
 /// matched. `comment` and `fetched` are stored on every record in the
 /// batch, so a batch `fetched` should name columns with `null` values;
-/// per-row values belong to single [`record_read`] calls.
+/// per-row values belong to single [`record_read`] calls. An explicit
+/// comment wins; when no explicit comment is given, the ambient
+/// [`scope_comment`](crate::scope_comment) value is used, if one is in scope.
 ///
 /// # Errors
 ///
@@ -448,10 +482,111 @@ where
             None,
             fetched.clone(),
         )?;
-        record.comment = comment.map(ToOwned::to_owned);
+        if let Some(comment) = comment {
+            record.comment = Some(comment.to_owned());
+        }
         records.push(record);
     }
     write_records(db, &records).await
+}
+
+/// Record a manual write (create, update, or delete) for an entity through the
+/// same snapshot pipeline the hooks use.
+///
+/// The snapshots are built via the entity's redaction/exclusion/treatment rules
+/// (same as hook paths). `before` must be `None` for `Create`/`Delete` and
+/// `Some(..)` for `Update`. `AuditAction::Read` is rejected; use
+/// [`record_read`] or [`record_reads`] for reads. A scope is required. The
+/// explicit `comment` parameter wins; if `None`, the current [`crate::scope_comment`]
+/// applies.
+pub async fn record_write<E, C>(
+    db: &C,
+    action: AuditAction,
+    model: &E::Model,
+    before: Option<&E::Model>,
+    comment: Option<&str>,
+) -> Result<(), DbErr>
+where
+    E: Auditable,
+    C: ConnectionTrait,
+{
+    with_context(|_| ())?;
+
+    match action {
+        AuditAction::Read => {
+            return Err(DbErr::Custom(
+                "seaorm-auto-audit: use `record_read`/`record_reads` for read audits".to_owned(),
+            ));
+        }
+        AuditAction::Create | AuditAction::Update | AuditAction::Delete => {}
+    }
+    match (action, before.is_some()) {
+        (AuditAction::Update, false) => {
+            return Err(DbErr::Custom(
+                "seaorm-auto-audit: `record_write` Update requires `before: Some(..)`".to_owned(),
+            ));
+        }
+        (AuditAction::Create, true) => {
+            return Err(DbErr::Custom(
+                "seaorm-auto-audit: `record_write` Create requires `before: None`".to_owned(),
+            ));
+        }
+        (AuditAction::Delete, true) => {
+            return Err(DbErr::Custom(
+                "seaorm-auto-audit: `record_write` Delete requires `before: None`".to_owned(),
+            ));
+        }
+        _ => {}
+    }
+
+    let (before_json, after_json) = match action {
+        AuditAction::Create => {
+            let mut after = to_json::<E>(model)?;
+            redact::prepare_snapshot(
+                &mut after,
+                E::redacted_columns(),
+                E::excluded_columns(),
+                E::modified_columns(),
+            );
+            (None, Some(after))
+        }
+        AuditAction::Delete => {
+            let mut before_snap = to_json::<E>(model)?;
+            redact::prepare_snapshot(
+                &mut before_snap,
+                E::redacted_columns(),
+                E::excluded_columns(),
+                E::modified_columns(),
+            );
+            (Some(before_snap), None)
+        }
+        AuditAction::Update => {
+            let before_model = before.expect("checked above");
+            let mut before_snap = to_json::<E>(before_model)?;
+            let mut after_snap = to_json::<E>(model)?;
+            redact::prepare_update(
+                &mut before_snap,
+                &mut after_snap,
+                E::redacted_columns(),
+                E::excluded_columns(),
+                E::modified_columns(),
+            );
+            (Some(before_snap), Some(after_snap))
+        }
+        AuditAction::Read => unreachable!(),
+    };
+
+    let mut record = build_record(
+        E::default().table_name(),
+        E::audit_id(model)?,
+        action,
+        before_json,
+        after_json,
+    )?;
+    if let Some(c) = comment {
+        record.comment = Some(c.to_owned());
+    }
+    write_record(db, record).await
 }
 
 /// The `audits` row of one record.

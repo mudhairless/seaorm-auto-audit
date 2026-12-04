@@ -67,13 +67,14 @@ where
     C: ConnectionTrait,
     I: IntoIterator<Item = E::ActiveModel>,
 {
-    if !is_suspended() {
-        with_context(|_| ())?;
-    }
-
     let models: Vec<E::ActiveModel> = models.into_iter().collect();
     if models.is_empty() {
         return Ok(Vec::new());
+    }
+
+    let audited = !is_suspended() && E::audited_actions().contains(&AuditAction::Create);
+    if audited {
+        with_context(|_| ())?;
     }
     let keys = explicit_keys::<E>(&models)?;
 
@@ -107,15 +108,19 @@ where
         }
     }
 
-    if is_suspended() {
+    if !audited {
         return Ok(inserted);
     }
 
     let mut records = Vec::with_capacity(inserted.len());
     for model in &inserted {
         let mut after = to_json::<E>(model)?;
-        redact::drop_columns(&mut after, E::redacted_columns());
-        redact::drop_columns(&mut after, E::excluded_columns());
+        redact::prepare_snapshot(
+            &mut after,
+            E::redacted_columns(),
+            E::excluded_columns(),
+            E::modified_columns(),
+        );
         records.push(build_record(
             E::default().table_name(),
             E::audit_id(model)?,
@@ -155,7 +160,8 @@ where
     E: Auditable,
     C: ConnectionTrait,
 {
-    if !is_suspended() {
+    let audited = !is_suspended() && E::audited_actions().contains(&AuditAction::Update);
+    if audited {
         with_context(|_| ())?;
     }
 
@@ -173,14 +179,14 @@ where
         }
     }
 
-    let before_models = if is_suspended() {
-        Vec::new()
-    } else {
+    let before_models = if audited {
         E::find().filter(filter.clone()).all(db).await?
+    } else {
+        Vec::new()
     };
     let result = E::update_many().set(values).filter(filter).exec(db).await?;
 
-    if is_suspended() {
+    if !audited {
         return Ok(result);
     }
 
@@ -203,9 +209,13 @@ where
         match after_by_id.remove(&id) {
             Some(after_model) => {
                 let mut after = to_json::<E>(&after_model)?;
-                redact::drop_columns(&mut before, E::excluded_columns());
-                redact::drop_columns(&mut after, E::excluded_columns());
-                redact::reconcile(&mut before, &mut after, E::redacted_columns());
+                redact::prepare_update(
+                    &mut before,
+                    &mut after,
+                    E::redacted_columns(),
+                    E::excluded_columns(),
+                    E::modified_columns(),
+                );
                 // A row the update left exactly as it was changed nothing:
                 // no audit row for it, though other rows may have changed.
                 if !redact::holds_no_change(&before, &after) {
@@ -221,8 +231,12 @@ where
             None => {
                 // The row stopped existing as part of the update (a trigger,
                 // or a delete racing the update). Record what was there.
-                redact::drop_columns(&mut before, E::redacted_columns());
-                redact::drop_columns(&mut before, E::excluded_columns());
+                redact::prepare_snapshot(
+                    &mut before,
+                    E::redacted_columns(),
+                    E::excluded_columns(),
+                    E::modified_columns(),
+                );
                 records.push(build_record(
                     E::default().table_name(),
                     id,
@@ -256,26 +270,31 @@ where
     E: Auditable,
     C: ConnectionTrait,
 {
-    if !is_suspended() {
+    let audited = !is_suspended() && E::audited_actions().contains(&AuditAction::Delete);
+    if audited {
         with_context(|_| ())?;
     }
 
-    let before_models = if is_suspended() {
-        Vec::new()
-    } else {
+    let before_models = if audited {
         E::find().filter(filter.clone()).all(db).await?
+    } else {
+        Vec::new()
     };
     let result = E::delete_many().filter(filter).exec(db).await?;
 
-    if is_suspended() {
+    if !audited {
         return Ok(result);
     }
 
     let mut records = Vec::with_capacity(before_models.len());
     for model in &before_models {
         let mut before = to_json::<E>(model)?;
-        redact::drop_columns(&mut before, E::redacted_columns());
-        redact::drop_columns(&mut before, E::excluded_columns());
+        redact::prepare_snapshot(
+            &mut before,
+            E::redacted_columns(),
+            E::excluded_columns(),
+            E::modified_columns(),
+        );
         records.push(build_record(
             E::default().table_name(),
             E::audit_id(model)?,

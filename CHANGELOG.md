@@ -7,6 +7,44 @@ bump could carry a deliberate behavior change, listed under Changed.
 
 ## [Unreleased]
 
+### Added
+
+- Per-entity event subsets via `Auditable::audited_actions()`. The hooks and bulk wrappers skip actions not listed; an empty slice disables auditing for that entity. Explicit `record_read`, `record_reads`, and `record_write` are not gated by the subset.
+- `record_write::<E>(...)` records a create/update/delete through the entity's snapshot pipeline (redaction, exclusions, treatments), requiring a scope and validating argument presence. `write_record` remains available for storing a caller-built record unchanged.
+- `modified_columns()` declares per-column value treatments (`Redact`,
+  `Mask`, `Base64`, `Custom`) applied to snapshot values before storage.
+  Treatments apply on every hook and bulk write path; update diffing compares
+  treated values. Only `Redact` guarantees the original value does not leak.
+- `scope_comment` stamps an ambient comment on every audit row the hooks
+  and bulk wrappers write inside the scope. An explicit comment passed to
+  `record_read` or `record_reads` wins over the scope value.
+- `AuditId` now compares equal to `str` and `&str` in both directions and
+  implements `AsRef<str>` and `Borrow<str>`, so a `HashMap<AuditId, V>` can
+  be looked up by `&str` key.
+- `seaorm-auto-audit-check` accepts `--version` and `--format json`
+  (`text` remains the default). JSON output reports `violations` and
+  `checked_files`; scan failures emit a JSON error on stderr and still
+  exit 2.
+- The coverage checker flags turbofish entity write shapes
+  (`Entity::insert::<`, `Entity::update::<`) and the
+  `Query::insert(...)` sea-query builder entry point. The existing
+  `Entity::insert_many` and `Entity::delete_by_id` patterns already
+  match their turbofish forms.
+
+### Changed
+
+- An empty `insert_many` now returns an empty vector even outside an audit
+  scope or inside a suspended scope, instead of failing with `NO_SCOPE`.
+- The `scope_suspended` docs now state that suspension silences recording,
+  not validation: the bulk wrappers keep their write-shape guards while
+  suspended.
+
+### Fixed
+
+- The SQLite setup script now defaults `audits.created_at` to an RFC 3339 UTC
+  timestamp with an explicit offset, so a row inserted without supplying
+  `created_at` can be read back through the `Audits` entity.
+
 ## [1.0.0] - 2026-10-28
 
 First stable release. The public API as reviewed for 1.0 is the

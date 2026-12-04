@@ -9,7 +9,7 @@ mod common;
 use common::{insert_bindings, json_of};
 use sea_orm::entity::prelude::*;
 use sea_orm::{ActiveModelBehavior, DbBackend, MockDatabase, MockExecResult};
-use seaorm_auto_audit::{record_read, record_reads, scope};
+use seaorm_auto_audit::{record_read, record_reads, scope, scope_comment};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -227,4 +227,48 @@ async fn a_fetched_value_that_is_not_an_object_is_rejected() {
     );
     let log = db.into_transaction_log();
     assert!(log.is_empty(), "no statement should have run");
+}
+
+#[tokio::test]
+async fn an_explicit_read_comment_wins_over_scope_comment() {
+    let id = Uuid::new_v4();
+    let db = mock_db();
+
+    scope(None, async {
+        scope_comment("scope comment", async {
+            record_read::<Entity, _>(&db, &chart(id), Some("opened for viewing"), None)
+                .await
+                .expect("the read should be recorded");
+        })
+        .await;
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(
+        bindings["comment"],
+        sea_orm::Value::String(Some("opened for viewing".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn a_read_without_an_explicit_comment_uses_scope_comment() {
+    let id = Uuid::new_v4();
+    let db = mock_db();
+
+    scope(None, async {
+        scope_comment("opened from case review", async {
+            record_read::<Entity, _>(&db, &chart(id), None, None)
+                .await
+                .expect("the read should be recorded");
+        })
+        .await;
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(
+        bindings["comment"],
+        sea_orm::Value::String(Some("opened from case review".to_owned()))
+    );
 }
