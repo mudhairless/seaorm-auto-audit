@@ -303,6 +303,10 @@ looks like a no-op, and nothing says the password was the thing that moved.
 With the rules above, **a redacted column present in an audit row means it
 changed, and no audit row ever holds a hash**.
 
+The marker string is reserved: a real stored value that is literally
+`"[redacted]"` is indistinguishable from a redaction, and an update to or from
+that value is reported as a change.
+
 The names in `redacted_columns()` and `excluded_columns()` are database
 column names (the column's `column_name`), not Rust field names and not
 serde names. Snapshots are keyed by column name, and the lists are

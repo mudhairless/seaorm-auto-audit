@@ -12,6 +12,23 @@ bump could carry a deliberate behavior change, listed under Changed.
 - `scope_comment` stamps an ambient comment on every audit row the hooks
   and bulk wrappers write inside the scope. An explicit comment passed to
   `record_read` or `record_reads` wins over the scope value.
+- `AuditId` now compares equal to `str` and `&str` in both directions and
+  implements `AsRef<str>` and `Borrow<str>`, so a `HashMap<AuditId, V>` can
+  be looked up by `&str` key.
+
+### Changed
+
+- An empty `insert_many` now returns an empty vector even outside an audit
+  scope or inside a suspended scope, instead of failing with `NO_SCOPE`.
+- The `scope_suspended` docs now state that suspension silences recording,
+  not validation: the bulk wrappers keep their write-shape guards while
+  suspended.
+
+### Fixed
+
+- The SQLite setup script now defaults `audits.created_at` to an RFC 3339 UTC
+  timestamp with an explicit offset, so a row inserted without supplying
+  `created_at` can be read back through the `Audits` entity.
 
 ## [1.0.0] - 2026-10-28
 

@@ -67,13 +67,13 @@ where
     C: ConnectionTrait,
     I: IntoIterator<Item = E::ActiveModel>,
 {
-    if !is_suspended() {
-        with_context(|_| ())?;
-    }
-
     let models: Vec<E::ActiveModel> = models.into_iter().collect();
     if models.is_empty() {
         return Ok(Vec::new());
+    }
+
+    if !is_suspended() {
+        with_context(|_| ())?;
     }
     let keys = explicit_keys::<E>(&models)?;
 

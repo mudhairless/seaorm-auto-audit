@@ -769,6 +769,43 @@ async fn insert_many_with_no_models_is_a_no_op() {
 }
 
 #[tokio::test]
+async fn empty_insert_many_outside_a_scope_is_a_no_op() {
+    for backend in [DbBackend::Postgres, DbBackend::MySql] {
+        let db = MockDatabase::new(backend).into_connection();
+
+        let inserted =
+            seaorm_auto_audit::insert_many::<Entity, _, _>(&db, Vec::<ActiveModel>::new())
+                .await
+                .expect("an empty insert outside a scope should succeed");
+
+        assert!(inserted.is_empty(), "{backend:?}");
+        assert!(
+            db.into_transaction_log().is_empty(),
+            "no statement should run on {backend:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn empty_insert_many_inside_a_suspended_scope_is_a_no_op() {
+    for backend in [DbBackend::Postgres, DbBackend::MySql] {
+        let db = MockDatabase::new(backend).into_connection();
+
+        let inserted = seaorm_auto_audit::scope_suspended(async {
+            seaorm_auto_audit::insert_many::<Entity, _, _>(&db, Vec::<ActiveModel>::new()).await
+        })
+        .await
+        .expect("an empty insert inside a suspended scope should succeed");
+
+        assert!(inserted.is_empty(), "{backend:?}");
+        assert!(
+            db.into_transaction_log().is_empty(),
+            "no statement should run on {backend:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn insert_many_writes_its_audit_rows_in_one_statement() {
     let ids: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
     let rows: Vec<_> = ids.iter().map(|id| user(*id)).collect();

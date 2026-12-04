@@ -10,7 +10,7 @@
 
 CREATE TABLE IF NOT EXISTS audits (
     id              TEXT        PRIMARY KEY,
-    created_at      TEXT        NOT NULL DEFAULT (datetime('now')),
+    created_at      TEXT        NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')),
     auditable_table TEXT        NOT NULL,
     auditable_id    TEXT        NOT NULL,
     action          TEXT        NOT NULL CHECK (action IN ('create', 'update', 'delete', 'read')),

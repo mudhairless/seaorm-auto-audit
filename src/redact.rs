@@ -26,6 +26,11 @@
 use serde_json::Value as Json;
 
 /// The marker written in place of a redacted value that changed.
+///
+/// The marker string is reserved. A real stored value equal to
+/// `"[redacted]"` is indistinguishable from a redaction, and
+/// [`crate::audits::Model::modified()`] reports such a value as a change on an
+/// update.
 pub const REDACTED: &str = "[redacted]";
 
 /// Drop the redacted columns from a snapshot.

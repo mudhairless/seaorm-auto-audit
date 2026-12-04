@@ -138,10 +138,10 @@ where
 /// `tokio::spawn`. Code spawned inside a suspended scope is audited as
 /// usual (and fails outside an actor scope), not silently suspended.
 ///
-/// Suspension lifts the scope requirement and the attribution, not the
-/// bulk wrappers' own guards: `update_many` still refuses to change a
-/// primary key, and `insert_many` on MySQL still needs an explicit
-/// primary key on every model.
+/// Suspension silences recording, not validation. Inside a suspended scope the
+/// bulk wrappers keep their write-shape guards: `update_many` still rejects a
+/// `Set` primary key, and `insert_many` on MySQL still requires explicit
+/// primary keys on every model.
 pub async fn scope_suspended<F>(fut: F) -> F::Output
 where
     F: Future,
