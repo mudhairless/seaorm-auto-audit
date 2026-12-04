@@ -326,6 +326,49 @@ update that touches only excluded columns writes no audit row. Redaction
 says "this changed, but you may not see it"; exclusion says "this is not
 worth recording".
 
+### Value modifiers
+
+`modified_columns()` declares a per-column transformation for values that
+should be stored in a different form. The key is the database column name,
+the same as the other column lists.
+
+```rust
+impl seaorm_auto_audit::Auditable for users::Entity {
+    fn modified_columns() -> &'static [(&'static str, seaorm_auto_audit::ValueTreatment)] {
+        &[
+            ("password_hash", seaorm_auto_audit::ValueTreatment::Redact),
+            ("email", seaorm_auto_audit::ValueTreatment::Mask { keep_start: 2, keep_end: 2 }),
+            ("ssn", seaorm_auto_audit::ValueTreatment::Base64),
+            ("note", seaorm_auto_audit::ValueTreatment::Custom(|value| {
+                serde_json::json!(value.as_str().map(str::len))
+            })),
+        ]
+    }
+}
+```
+
+`Redact` is the existing redaction behavior: the column is dropped from
+create and delete snapshots, and a change is recorded as the `"[redacted]"`
+marker on both sides of an update. `Mask` keeps the first and last
+characters of the value's string form and replaces the middle with `***`
+(short values become `********`). `Base64` stores the standard base64
+encoding of the value's JSON text. `Custom` stores whatever the function
+returns.
+
+Precedence per column: excluded wins over treated, treated wins over
+redacted, redacted wins over plain storage. A column listed in both
+`modified_columns()` and `redacted_columns()` gets its treatment.
+
+**Only `Redact` guarantees that the original value does not leak.** `Mask`
+leaves the kept edges in the clear. `Base64` is an encoding, not a
+protection; anyone can decode it. A `Custom` function is the caller's
+responsibility. A model that must not leak a value uses `Redact` (or
+`redacted_columns()`).
+
+Update diffing compares the treated values. A change that the treatment
+hides (for example, a change only in the masked middle of a string)
+produces no audit row.
+
 ## Transactions are part of the design
 
 Hook errors behave differently before and after the write, and the difference

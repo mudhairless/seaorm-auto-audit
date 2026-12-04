@@ -114,8 +114,12 @@ where
     let mut records = Vec::with_capacity(inserted.len());
     for model in &inserted {
         let mut after = to_json::<E>(model)?;
-        redact::drop_columns(&mut after, E::redacted_columns());
-        redact::drop_columns(&mut after, E::excluded_columns());
+        redact::prepare_snapshot(
+            &mut after,
+            E::redacted_columns(),
+            E::excluded_columns(),
+            E::modified_columns(),
+        );
         records.push(build_record(
             E::default().table_name(),
             E::audit_id(model)?,
@@ -203,9 +207,13 @@ where
         match after_by_id.remove(&id) {
             Some(after_model) => {
                 let mut after = to_json::<E>(&after_model)?;
-                redact::drop_columns(&mut before, E::excluded_columns());
-                redact::drop_columns(&mut after, E::excluded_columns());
-                redact::reconcile(&mut before, &mut after, E::redacted_columns());
+                redact::prepare_update(
+                    &mut before,
+                    &mut after,
+                    E::redacted_columns(),
+                    E::excluded_columns(),
+                    E::modified_columns(),
+                );
                 // A row the update left exactly as it was changed nothing:
                 // no audit row for it, though other rows may have changed.
                 if !redact::holds_no_change(&before, &after) {
@@ -221,8 +229,12 @@ where
             None => {
                 // The row stopped existing as part of the update (a trigger,
                 // or a delete racing the update). Record what was there.
-                redact::drop_columns(&mut before, E::redacted_columns());
-                redact::drop_columns(&mut before, E::excluded_columns());
+                redact::prepare_snapshot(
+                    &mut before,
+                    E::redacted_columns(),
+                    E::excluded_columns(),
+                    E::modified_columns(),
+                );
                 records.push(build_record(
                     E::default().table_name(),
                     id,
@@ -274,8 +286,12 @@ where
     let mut records = Vec::with_capacity(before_models.len());
     for model in &before_models {
         let mut before = to_json::<E>(model)?;
-        redact::drop_columns(&mut before, E::redacted_columns());
-        redact::drop_columns(&mut before, E::excluded_columns());
+        redact::prepare_snapshot(
+            &mut before,
+            E::redacted_columns(),
+            E::excluded_columns(),
+            E::modified_columns(),
+        );
         records.push(build_record(
             E::default().table_name(),
             E::audit_id(model)?,

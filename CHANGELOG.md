@@ -9,6 +9,10 @@ bump could carry a deliberate behavior change, listed under Changed.
 
 ### Added
 
+- `modified_columns()` declares per-column value treatments (`Redact`,
+  `Mask`, `Base64`, `Custom`) applied to snapshot values before storage.
+  Treatments apply on every hook and bulk write path; update diffing compares
+  treated values. Only `Redact` guarantees the original value does not leak.
 - `scope_comment` stamps an ambient comment on every audit row the hooks
   and bulk wrappers write inside the scope. An explicit comment passed to
   `record_read` or `record_reads` wins over the scope value.

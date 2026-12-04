@@ -3,6 +3,7 @@
 use sea_orm::{DbErr, EntityTrait, ModelTrait, Value};
 
 use crate::id::AuditId;
+use crate::redact::ValueTreatment;
 
 /// A model whose creates, updates and deletes are recorded in the `audits`
 /// table.
@@ -50,6 +51,28 @@ pub trait Auditable: EntityTrait {
     /// keyed by column name, and the lists are matched against those
     /// keys.
     fn excluded_columns() -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Per-column transformations applied to snapshot values before they are
+    /// stored.
+    ///
+    /// Each entry names a database column and the [`ValueTreatment`] to apply
+    /// to its value. The names are database column names, like
+    /// [`redacted_columns()`](Self::redacted_columns) and
+    /// [`excluded_columns()`](Self::excluded_columns).
+    ///
+    /// Precedence per column: excluded wins over treated, treated wins over
+    /// redacted, redacted wins over plain storage. A column listed in both
+    /// `modified_columns()` and [`redacted_columns()`](Self::redacted_columns)
+    /// gets its treatment.
+    ///
+    /// Update diffing compares the treated values, so a change that a
+    /// treatment hides (for example, a change only in the masked middle of a
+    /// string) produces no audit row.
+    ///
+    /// The default is "no treatments".
+    fn modified_columns() -> &'static [(&'static str, ValueTreatment)] {
         &[]
     }
 

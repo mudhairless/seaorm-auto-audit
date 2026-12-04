@@ -118,4 +118,4 @@ pub use hooks::{
 pub use id::AuditId;
 pub use prune::{PruneMode, PrunePolicy, prune};
 pub use record::{AuditAction, AuditRecord, ColumnChange, UnknownAction};
-pub use redact::REDACTED;
+pub use redact::{REDACTED, ValueTreatment};
