@@ -21,11 +21,15 @@ fn it_finds_the_repository_style_writes() {
     let source = r#"
         fn write(db: &DatabaseConnection) {
             users::Entity::insert(am).exec(db).await.unwrap();
+            users::Entity::insert::<ActiveModel>(am).exec(db).await.unwrap();
             users::Entity::insert_many(models).exec(db).await.unwrap();
             users::Entity::update(am).filter(..).exec(db).await.unwrap();
+            users::Entity::update::<ActiveModel>(am).filter(..).exec(db).await.unwrap();
             users::Entity::update_many().exec(db).await.unwrap();
             users::Entity::delete_many().exec(db).await.unwrap();
             users::Entity::delete_by_id(id).exec(db).await.unwrap();
+            users::Entity::delete_by_id::<i32>(id).exec(db).await.unwrap();
+            let stmt = sea_query::Query::insert().into_table("users").to_owned();
             am.update_without_returning(db).await.unwrap();
         }
     "#;
@@ -52,6 +56,55 @@ fn it_finds_insert_many() {
     let source = "let x = accounts::Entity::insert_many(models).exec(db).await;";
 
     assert_eq!(scan(source), vec!["Entity::insert_many"]);
+}
+
+#[test]
+fn it_finds_insert_many_turbofish() {
+    // `Entity::insert_many` has no paren, so the same pattern must catch the
+    // turbofish form without a new entry.
+    let source = "let x = accounts::Entity::insert_many::<ActiveModel, _>(models).exec(db).await;";
+    assert_eq!(scan(source), vec!["Entity::insert_many"]);
+
+    let near_miss = "// accounts::Entity::insert_many::<ActiveModel, _>(models).exec(db);";
+    assert!(scan(near_miss).is_empty());
+}
+
+#[test]
+fn it_finds_turbofish_entity_insert() {
+    let source = "let x = accounts::Entity::insert::<ActiveModel>(am).exec(db).await;";
+    assert_eq!(scan(source), vec!["Entity::insert::<"]);
+
+    let near_miss = "// accounts::Entity::insert::<ActiveModel>(am).exec(db);";
+    assert!(scan(near_miss).is_empty());
+}
+
+#[test]
+fn it_finds_turbofish_entity_update() {
+    let source = "let x = accounts::Entity::update::<ActiveModel>(am).filter(..).exec(db).await;";
+    assert_eq!(scan(source), vec!["Entity::update::<"]);
+
+    let near_miss = "// accounts::Entity::update::<ActiveModel>(am).filter(..).exec(db);";
+    assert!(scan(near_miss).is_empty());
+}
+
+#[test]
+fn it_finds_delete_by_id_turbofish() {
+    // `Entity::delete_by_id` has no paren, so the same pattern must catch the
+    // turbofish form without a new entry.
+    let source = "let x = accounts::Entity::delete_by_id::<i32>(id).exec(db).await;";
+    assert_eq!(scan(source), vec!["Entity::delete_by_id"]);
+
+    let near_miss = "// accounts::Entity::delete_by_id::<i32>(id).exec(db);";
+    assert!(scan(near_miss).is_empty());
+}
+
+#[test]
+fn it_finds_query_insert() {
+    let source = r#"let stmt = sea_query::Query::insert().into_table("users").to_owned();"#;
+    assert_eq!(scan(source), vec!["Query::insert("]);
+
+    let near_miss = r#"// let stmt = sea_query::Query::insert().into_table("users").to_owned();"#;
+    assert!(scan(near_miss).is_empty());
 }
 
 #[test]
@@ -517,6 +570,100 @@ fn it_errors_for_an_empty_directory() {
         Checker::new().scan(directory.path()),
         Err(ScanError::NothingScanned { .. })
     ));
+}
+
+#[test]
+fn the_binary_reports_version() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_seaorm-auto-audit-check"))
+        .arg("--version")
+        .output()
+        .expect("the checker should run");
+
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    assert_eq!(stdout, env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn the_binary_emits_json() {
+    let directory = TempDir::new().expect("a temporary directory");
+    fs::write(
+        directory.path().join("users.rs"),
+        "users::Entity::insert(am).exec(db);",
+    )
+    .expect("the source file");
+    fs::write(directory.path().join("clean.rs"), "fn main() {}").expect("the source file");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_seaorm-auto-audit-check"))
+        .arg("--format")
+        .arg("json")
+        .arg(directory.path())
+        .output()
+        .expect("the checker should run");
+
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(value["checked_files"], 2);
+    let violations = value["violations"].as_array().expect("violations array");
+    assert_eq!(violations.len(), 1);
+    let violation = &violations[0];
+    assert!(
+        violation["path"]
+            .as_str()
+            .expect("path")
+            .ends_with("users.rs")
+    );
+    assert_eq!(violation["line"], 1);
+    assert_eq!(violation["pattern"], "Entity::insert(");
+    assert!(
+        violation["text"]
+            .as_str()
+            .expect("text")
+            .contains("Entity::insert")
+    );
+}
+
+#[test]
+fn the_binary_emits_json_on_a_clean_tree() {
+    let directory = TempDir::new().expect("a temporary directory");
+    fs::write(directory.path().join("users.rs"), "am.insert(db).await;").expect("the source file");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_seaorm-auto-audit-check"))
+        .arg("--format")
+        .arg("json")
+        .arg(directory.path())
+        .output()
+        .expect("the checker should run");
+
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(value["checked_files"], 1);
+    assert_eq!(value["violations"].as_array().expect("array").len(), 0);
+}
+
+#[test]
+fn the_binary_emits_json_error_on_scan_failure() {
+    let directory = TempDir::new().expect("a temporary directory");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_seaorm-auto-audit-check"))
+        .arg("--format")
+        .arg("json")
+        .arg(directory.path())
+        .output()
+        .expect("the checker should run");
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let value: serde_json::Value = serde_json::from_str(&stderr).expect("valid JSON error");
+    assert!(
+        value["error"]
+            .as_str()
+            .expect("error string")
+            .contains("nothing was scanned"),
+        "{stderr}"
+    );
 }
 
 #[test]

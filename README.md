@@ -36,7 +36,7 @@ seaorm-auto-audit = "1.0"
 seaorm-auto-audit = { version = "1.0", features = ["axum"] }
 ```
 
-Requires SeaORM 2.0 and Rust 1.94.0 or later.
+Requires SeaORM 2.0.4 or later (2.x) and Rust 1.94.0 or later.
 
 For a runnable end-to-end version, see `examples/basic.rs`
 (`cargo run --example basic`): one entity, a suspended seed write, a

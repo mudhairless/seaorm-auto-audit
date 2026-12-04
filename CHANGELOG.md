@@ -21,6 +21,15 @@ bump could carry a deliberate behavior change, listed under Changed.
 - `AuditId` now compares equal to `str` and `&str` in both directions and
   implements `AsRef<str>` and `Borrow<str>`, so a `HashMap<AuditId, V>` can
   be looked up by `&str` key.
+- `seaorm-auto-audit-check` accepts `--version` and `--format json`
+  (`text` remains the default). JSON output reports `violations` and
+  `checked_files`; scan failures emit a JSON error on stderr and still
+  exit 2.
+- The coverage checker flags turbofish entity write shapes
+  (`Entity::insert::<`, `Entity::update::<`) and the
+  `Query::insert(...)` sea-query builder entry point. The existing
+  `Entity::insert_many` and `Entity::delete_by_id` patterns already
+  match their turbofish forms.
 
 ### Changed
 
