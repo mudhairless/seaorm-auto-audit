@@ -72,7 +72,8 @@ where
         return Ok(Vec::new());
     }
 
-    if !is_suspended() {
+    let audited = !is_suspended() && E::audited_actions().contains(&AuditAction::Create);
+    if audited {
         with_context(|_| ())?;
     }
     let keys = explicit_keys::<E>(&models)?;
@@ -107,7 +108,7 @@ where
         }
     }
 
-    if is_suspended() {
+    if !audited {
         return Ok(inserted);
     }
 
@@ -159,7 +160,8 @@ where
     E: Auditable,
     C: ConnectionTrait,
 {
-    if !is_suspended() {
+    let audited = !is_suspended() && E::audited_actions().contains(&AuditAction::Update);
+    if audited {
         with_context(|_| ())?;
     }
 
@@ -177,14 +179,14 @@ where
         }
     }
 
-    let before_models = if is_suspended() {
-        Vec::new()
-    } else {
+    let before_models = if audited {
         E::find().filter(filter.clone()).all(db).await?
+    } else {
+        Vec::new()
     };
     let result = E::update_many().set(values).filter(filter).exec(db).await?;
 
-    if is_suspended() {
+    if !audited {
         return Ok(result);
     }
 
@@ -268,18 +270,19 @@ where
     E: Auditable,
     C: ConnectionTrait,
 {
-    if !is_suspended() {
+    let audited = !is_suspended() && E::audited_actions().contains(&AuditAction::Delete);
+    if audited {
         with_context(|_| ())?;
     }
 
-    let before_models = if is_suspended() {
-        Vec::new()
-    } else {
+    let before_models = if audited {
         E::find().filter(filter.clone()).all(db).await?
+    } else {
+        Vec::new()
     };
     let result = E::delete_many().filter(filter).exec(db).await?;
 
-    if is_suspended() {
+    if !audited {
         return Ok(result);
     }
 

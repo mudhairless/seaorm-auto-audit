@@ -68,6 +68,15 @@ where
         return Ok(am);
     }
 
+    let action = if insert {
+        AuditAction::Create
+    } else {
+        AuditAction::Update
+    };
+    if !E::audited_actions().contains(&action) {
+        return Ok(am);
+    }
+
     // Fail before touching the database when there is no scope: an audited
     // write outside a scope cannot produce a complete audit row.
     with_context(|_| ())?;
@@ -119,6 +128,10 @@ where
     } else {
         AuditAction::Update
     };
+    if !E::audited_actions().contains(&action) {
+        return Ok(model);
+    }
+
     let mut after = to_json::<E>(&model)?;
 
     let before = if insert {
@@ -200,6 +213,9 @@ where
     if is_suspended() {
         return Ok(am);
     }
+    if !E::audited_actions().contains(&AuditAction::Delete) {
+        return Ok(am);
+    }
 
     // Fail before touching the database when there is no scope.
     with_context(|_| ())?;
@@ -231,6 +247,9 @@ where
     C: ConnectionTrait,
 {
     if is_suspended() {
+        return Ok(am);
+    }
+    if !E::audited_actions().contains(&AuditAction::Delete) {
         return Ok(am);
     }
 
@@ -469,6 +488,105 @@ where
         records.push(record);
     }
     write_records(db, &records).await
+}
+
+/// Record a manual write (create, update, or delete) for an entity through the
+/// same snapshot pipeline the hooks use.
+///
+/// The snapshots are built via the entity's redaction/exclusion/treatment rules
+/// (same as hook paths). `before` must be `None` for `Create`/`Delete` and
+/// `Some(..)` for `Update`. `AuditAction::Read` is rejected; use
+/// [`record_read`] or [`record_reads`] for reads. A scope is required. The
+/// explicit `comment` parameter wins; if `None`, the current [`crate::scope_comment`]
+/// applies.
+pub async fn record_write<E, C>(
+    db: &C,
+    action: AuditAction,
+    model: &E::Model,
+    before: Option<&E::Model>,
+    comment: Option<&str>,
+) -> Result<(), DbErr>
+where
+    E: Auditable,
+    C: ConnectionTrait,
+{
+    with_context(|_| ())?;
+
+    match action {
+        AuditAction::Read => {
+            return Err(DbErr::Custom(
+                "seaorm-auto-audit: use `record_read`/`record_reads` for read audits".to_owned(),
+            ));
+        }
+        AuditAction::Create | AuditAction::Update | AuditAction::Delete => {}
+    }
+    match (action, before.is_some()) {
+        (AuditAction::Update, false) => {
+            return Err(DbErr::Custom(
+                "seaorm-auto-audit: `record_write` Update requires `before: Some(..)`".to_owned(),
+            ));
+        }
+        (AuditAction::Create, true) => {
+            return Err(DbErr::Custom(
+                "seaorm-auto-audit: `record_write` Create requires `before: None`".to_owned(),
+            ));
+        }
+        (AuditAction::Delete, true) => {
+            return Err(DbErr::Custom(
+                "seaorm-auto-audit: `record_write` Delete requires `before: None`".to_owned(),
+            ));
+        }
+        _ => {}
+    }
+
+    let (before_json, after_json) = match action {
+        AuditAction::Create => {
+            let mut after = to_json::<E>(model)?;
+            redact::prepare_snapshot(
+                &mut after,
+                E::redacted_columns(),
+                E::excluded_columns(),
+                E::modified_columns(),
+            );
+            (None, Some(after))
+        }
+        AuditAction::Delete => {
+            let mut before_snap = to_json::<E>(model)?;
+            redact::prepare_snapshot(
+                &mut before_snap,
+                E::redacted_columns(),
+                E::excluded_columns(),
+                E::modified_columns(),
+            );
+            (Some(before_snap), None)
+        }
+        AuditAction::Update => {
+            let before_model = before.expect("checked above");
+            let mut before_snap = to_json::<E>(before_model)?;
+            let mut after_snap = to_json::<E>(model)?;
+            redact::prepare_update(
+                &mut before_snap,
+                &mut after_snap,
+                E::redacted_columns(),
+                E::excluded_columns(),
+                E::modified_columns(),
+            );
+            (Some(before_snap), Some(after_snap))
+        }
+        AuditAction::Read => unreachable!(),
+    };
+
+    let mut record = build_record(
+        E::default().table_name(),
+        E::audit_id(model)?,
+        action,
+        before_json,
+        after_json,
+    )?;
+    if let Some(c) = comment {
+        record.comment = Some(c.to_owned());
+    }
+    write_record(db, record).await
 }
 
 /// The `audits` row of one record.

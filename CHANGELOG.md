@@ -9,6 +9,8 @@ bump could carry a deliberate behavior change, listed under Changed.
 
 ### Added
 
+- Per-entity event subsets via `Auditable::audited_actions()`. The hooks and bulk wrappers skip actions not listed; an empty slice disables auditing for that entity. Explicit `record_read`, `record_reads`, and `record_write` are not gated by the subset.
+- `record_write::<E>(...)` records a create/update/delete through the entity's snapshot pipeline (redaction, exclusions, treatments), requiring a scope and validating argument presence. `write_record` remains available for storing a caller-built record unchanged.
 - `modified_columns()` declares per-column value treatments (`Redact`,
   `Mask`, `Base64`, `Custom`) applied to snapshot values before storage.
   Treatments apply on every hook and bulk write path; update diffing compares

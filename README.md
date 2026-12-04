@@ -436,6 +436,10 @@ agent asked to audit the call sites is a reasonable substitute.)
 A step-by-step version of the call-site audit for a coding agent ships
 in [`skills/find-unmarked-reads`](skills/find-unmarked-reads/SKILL.md).
 
+### Manual write records
+
+Writes that bypass the hooks can still be audited. `record_write::<E>(...)` builds snapshots through the entity's pipeline (redaction, exclusions, treatments). `write_record(...)` stores an `AuditRecord` exactly as given.
+
 ## Pruning
 
 The crate never prunes on write and never schedules anything; removing

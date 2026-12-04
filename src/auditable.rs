@@ -3,6 +3,7 @@
 use sea_orm::{DbErr, EntityTrait, ModelTrait, Value};
 
 use crate::id::AuditId;
+use crate::record::AuditAction;
 use crate::redact::ValueTreatment;
 
 /// A model whose creates, updates and deletes are recorded in the `audits`
@@ -74,6 +75,24 @@ pub trait Auditable: EntityTrait {
     /// The default is "no treatments".
     fn modified_columns() -> &'static [(&'static str, ValueTreatment)] {
         &[]
+    }
+
+    /// Actions the hooks and bulk wrappers will record for this entity.
+    ///
+    /// Actions not in the returned slice are not recorded by the hooks or the
+    /// bulk wrappers; an empty slice disables auditing for the entity;
+    /// explicit calls ([`record_read`](crate::record_read),
+    /// [`record_reads`](crate::record_reads), and
+    /// [`record_write`](crate::hooks::record_write)) are not gated by the subset.
+    ///
+    /// The default audits every action: create, update, delete, and read.
+    fn audited_actions() -> &'static [AuditAction] {
+        &[
+            AuditAction::Create,
+            AuditAction::Update,
+            AuditAction::Delete,
+            AuditAction::Read,
+        ]
     }
 
     /// The identifier of a row, as stored in `audits.auditable_id`.
