@@ -415,6 +415,24 @@ seaorm_auto_audit::record_reads::<users::Entity>(
 .await?;
 ```
 
+`record_select` is the one-call replacement for running a select and then
+calling `record_reads`. It runs the select, records one read per returned
+model with that model's own JSON as the payload (redacted and excluded
+columns stripped the same way), and returns the models:
+
+```rust
+let page = seaorm_auto_audit::record_select::<users::Entity, _>(
+    &db,
+    users::Entity::find().filter(users::Column::Active.eq(true)),
+    Some("active users listed"),
+)
+.await?;
+```
+
+There is no paginator variant. SeaORM paginators fetch per page with their
+own calls; record each page by running `record_select` on the page's select
+or `record_reads` on the fetched models.
+
 A read record is an event, not a state: action `read`, the row, the actor
 and the request, no before or after snapshot of the row. The optional
 comment, in the caller's words, is what tells a deliberate viewing apart

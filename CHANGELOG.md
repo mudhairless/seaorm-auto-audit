@@ -11,6 +11,10 @@ bump could carry a deliberate behavior change, listed under Changed.
 
 - Per-entity event subsets via `Auditable::audited_actions()`. The hooks and bulk wrappers skip actions not listed; an empty slice disables auditing for that entity. Explicit `record_read`, `record_reads`, and `record_write` are not gated by the subset.
 - `record_write::<E>(...)` records a create/update/delete through the entity's snapshot pipeline (redaction, exclusions, treatments), requiring a scope and validating argument presence. `write_record` remains available for storing a caller-built record unchanged.
+- `record_select` runs a SeaORM `Select` and records one read row per
+  returned model, with that model's own JSON as the payload (redacted and
+  excluded columns stripped), then returns the models. There is no paginator
+  variant; record each page with `record_select` or `record_reads`.
 - `modified_columns()` declares per-column value treatments (`Redact`,
   `Mask`, `Base64`, `Custom`) applied to snapshot values before storage.
   Treatments apply on every hook and bulk write path; update diffing compares

@@ -9,7 +9,7 @@ mod common;
 use common::{insert_bindings, json_of};
 use sea_orm::entity::prelude::*;
 use sea_orm::{ActiveModelBehavior, DbBackend, MockDatabase, MockExecResult};
-use seaorm_auto_audit::{record_read, record_reads, scope, scope_comment};
+use seaorm_auto_audit::{record_read, record_reads, record_select, scope, scope_comment};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
@@ -261,6 +261,200 @@ async fn a_read_without_an_explicit_comment_uses_scope_comment() {
             record_read::<Entity, _>(&db, &chart(id), None, None)
                 .await
                 .expect("the read should be recorded");
+        })
+        .await;
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(
+        bindings["comment"],
+        sea_orm::Value::String(Some("opened from case review".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn record_select_returns_the_models_and_records_one_read_per_model() {
+    let ids: Vec<Uuid> = (0..3).map(|_| Uuid::new_v4()).collect();
+    let models: Vec<Model> = ids.iter().map(|id| chart(*id)).collect();
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([models.clone()])
+        .append_exec_results([MockExecResult {
+            rows_affected: 3,
+            ..Default::default()
+        }])
+        .into_connection();
+
+    let returned = scope(None, async {
+        record_select::<Entity, _>(&db, Entity::find(), Some("list view"))
+            .await
+            .expect("the select should be recorded")
+    })
+    .await;
+
+    assert_eq!(returned, models);
+
+    let log = db.into_transaction_log();
+    let audit_statements: Vec<_> = log
+        .iter()
+        .flat_map(|transaction| transaction.statements().iter())
+        .filter(|statement| statement.sql.contains("audits"))
+        .collect();
+    assert_eq!(
+        audit_statements.len(),
+        1,
+        "one statement for the whole batch"
+    );
+
+    let statement = audit_statement(&log);
+    let all = common::insert_bindings_all(&statement);
+    assert_eq!(all.len(), 3);
+    for (row, id) in all.iter().zip(ids.iter()) {
+        assert_eq!(
+            row["action"],
+            sea_orm::Value::String(Some("read".to_owned()))
+        );
+        assert_eq!(
+            row["comment"],
+            sea_orm::Value::String(Some("list view".to_owned()))
+        );
+        assert_eq!(
+            row["auditable_id"],
+            sea_orm::Value::String(Some(id.to_string()))
+        );
+        // Each row's stored payload equals that model's own JSON, with
+        // redacted and excluded keys stripped.
+        assert_eq!(
+            json_of(&row["after_content"]),
+            json!({
+                "id": *id,
+                "name": "Ada",
+                "diagnosis": "sprained ankle",
+            })
+        );
+        assert_eq!(row["before_content"], sea_orm::Value::Json(None));
+    }
+}
+
+#[tokio::test]
+async fn record_select_strips_redacted_and_excluded_columns_from_each_payload() {
+    let ids: Vec<Uuid> = (0..2).map(|_| Uuid::new_v4()).collect();
+    let models: Vec<Model> = ids.iter().map(|id| chart(*id)).collect();
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([models.clone()])
+        .append_exec_results([MockExecResult {
+            rows_affected: 2,
+            ..Default::default()
+        }])
+        .into_connection();
+
+    scope(None, async {
+        record_select::<Entity, _>(&db, Entity::find(), None)
+            .await
+            .expect("the select should be recorded");
+    })
+    .await;
+
+    let statement = audit_statement(&db.into_transaction_log());
+    let all = common::insert_bindings_all(&statement);
+    for row in &all {
+        let payload = json_of(&row["after_content"]);
+        let object = payload.as_object().expect("payload is an object");
+        assert!(
+            !object.contains_key("ssn"),
+            "redacted column must not appear: {payload}"
+        );
+        assert!(
+            !object.contains_key("internal_note"),
+            "excluded column must not appear: {payload}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn record_select_empty_inside_scope_returns_empty_and_writes_nothing() {
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([Vec::<Model>::new()])
+        .into_connection();
+
+    let returned = scope(None, async {
+        record_select::<Entity, _>(&db, Entity::find(), None)
+            .await
+            .expect("empty select inside a scope should succeed")
+    })
+    .await;
+
+    assert!(returned.is_empty());
+    let log = db.into_transaction_log();
+    // The select ran; no audit insert should have run.
+    let audit_statements: Vec<_> = log
+        .iter()
+        .flat_map(|transaction| transaction.statements().iter())
+        .filter(|statement| statement.sql.contains("audits"))
+        .collect();
+    assert!(
+        audit_statements.is_empty(),
+        "no audit row should be written for an empty select"
+    );
+}
+
+#[tokio::test]
+async fn record_select_outside_a_scope_fails() {
+    let db = mock_db();
+
+    let error = record_select::<Entity, _>(&db, Entity::find(), None)
+        .await
+        .expect_err("a select outside a scope must fail");
+
+    assert!(error.to_string().contains("no audit scope"), "{error}");
+    let log = db.into_transaction_log();
+    assert!(log.is_empty(), "no statement should have run");
+}
+
+#[tokio::test]
+async fn record_select_explicit_comment_wins_over_scope_comment() {
+    let id = Uuid::new_v4();
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([vec![chart(id)]])
+        .append_exec_results([MockExecResult {
+            rows_affected: 1,
+            ..Default::default()
+        }])
+        .into_connection();
+
+    scope(None, async {
+        scope_comment("scope comment", async {
+            record_select::<Entity, _>(&db, Entity::find(), Some("opened for viewing"))
+                .await
+                .expect("the select should be recorded");
+        })
+        .await;
+    })
+    .await;
+
+    let bindings = insert_bindings(&audit_statement(&db.into_transaction_log()));
+    assert_eq!(
+        bindings["comment"],
+        sea_orm::Value::String(Some("opened for viewing".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn record_select_without_explicit_comment_uses_scope_comment() {
+    let id = Uuid::new_v4();
+    let db = MockDatabase::new(DbBackend::Postgres)
+        .append_query_results([vec![chart(id)]])
+        .append_exec_results([MockExecResult {
+            rows_affected: 1,
+            ..Default::default()
+        }])
+        .into_connection();
+
+    scope(None, async {
+        scope_comment("opened from case review", async {
+            record_select::<Entity, _>(&db, Entity::find(), None)
+                .await
+                .expect("the select should be recorded");
         })
         .await;
     })

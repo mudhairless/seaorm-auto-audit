@@ -25,7 +25,7 @@
 
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, Condition, ConnectionTrait, DbErr,
-    EntityTrait, Iterable, PrimaryKeyToColumn, QueryFilter,
+    EntityTrait, Iterable, PrimaryKeyToColumn, QueryFilter, Select,
 };
 use serde_json::Value as Json;
 
@@ -475,19 +475,82 @@ where
 
     let mut records = Vec::with_capacity(models.len());
     for model in models {
-        let mut record = build_record(
-            E::default().table_name(),
-            E::audit_id(model)?,
-            AuditAction::Read,
-            None,
-            fetched.clone(),
-        )?;
-        if let Some(comment) = comment {
-            record.comment = Some(comment.to_owned());
-        }
-        records.push(record);
+        records.push(build_read_record::<E>(model, fetched.clone(), comment)?);
     }
     write_records(db, &records).await
+}
+
+/// Run a select and record one read per returned model.
+///
+/// The select is run against `db` and the returned models are passed back,
+/// so this replaces a plain `.all(db)` at the call site. Each audit row
+/// stores that model's own JSON as its after content, produced through the
+/// same entity snapshot path [`record_write`] uses, with the entity's
+/// [`Auditable::redacted_columns`] and [`Auditable::excluded_columns`]
+/// stripped exactly as [`record_reads`] strips them.
+///
+/// A scope is required. The check happens before the select runs, so a
+/// select that returns no models still fails outside a scope and returns an
+/// empty vector (writing nothing) inside one. An explicit comment wins; when
+/// no explicit comment is given, the ambient [`crate::scope_comment`] value
+/// is used, if one is in scope.
+///
+/// There is no paginator variant. SeaORM paginators fetch per page with their
+/// own calls; a caller records each page by running `record_select` on the
+/// page's select or [`record_reads`] on the fetched models.
+///
+/// # Errors
+///
+/// Returns an error when there is no audit scope, when the select fails, when
+/// a model's snapshot or audit id cannot be built, or when the database does.
+pub async fn record_select<E, C>(
+    db: &C,
+    select: Select<E>,
+    comment: Option<&str>,
+) -> Result<Vec<E::Model>, DbErr>
+where
+    E: Auditable,
+    C: ConnectionTrait,
+{
+    // Checked up front: a select that returns no models still fails outside
+    // a scope, the same as `record_reads` does for an empty batch.
+    with_context(|_| ())?;
+
+    let models = select.all(db).await?;
+
+    let mut records = Vec::with_capacity(models.len());
+    for model in &models {
+        let mut payload = to_json::<E>(model)?;
+        redact::drop_columns(&mut payload, E::redacted_columns());
+        redact::drop_columns(&mut payload, E::excluded_columns());
+        records.push(build_read_record::<E>(model, Some(payload), comment)?);
+    }
+    // One chunked batch pass, not one insert per model. An empty batch writes
+    // nothing.
+    write_records(db, &records).await?;
+
+    Ok(models)
+}
+
+fn build_read_record<E>(
+    model: &E::Model,
+    after: Option<Json>,
+    comment: Option<&str>,
+) -> Result<AuditRecord, DbErr>
+where
+    E: Auditable,
+{
+    let mut record = build_record(
+        E::default().table_name(),
+        E::audit_id(model)?,
+        AuditAction::Read,
+        None,
+        after,
+    )?;
+    if let Some(comment) = comment {
+        record.comment = Some(comment.to_owned());
+    }
+    Ok(record)
 }
 
 /// Record a manual write (create, update, or delete) for an entity through the

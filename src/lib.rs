@@ -112,8 +112,8 @@ pub use context::{
     scope_suspended, scope_with_request,
 };
 pub use hooks::{
-    after_delete, after_save, before_delete, before_save, record_read, record_reads, record_write,
-    write_record, write_records,
+    after_delete, after_save, before_delete, before_save, record_read, record_reads, record_select,
+    record_write, write_record, write_records,
 };
 pub use id::AuditId;
 pub use prune::{PruneCounts, PruneMode, PrunePolicy, prune, prune_count};
