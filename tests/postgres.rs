@@ -155,15 +155,21 @@ async fn migration_up_supports_hook_write_and_prune() {
     assert_eq!(audits.len(), 1);
     assert_eq!(audits[0].action, "create");
 
-    let deleted = seaorm_auto_audit::prune(
+    // Dry-run: prove prune's selection works against the migrated table without
+    // deleting rows from the shared suite database.
+    let selected = seaorm_auto_audit::prune(
         &db,
         &seaorm_auto_audit::PrunePolicy {
             keep_latest: Some(0),
             older_than: None,
         },
-        seaorm_auto_audit::PruneMode::Delete,
+        seaorm_auto_audit::PruneMode::DryRun,
     )
     .await
     .expect("prune should succeed");
-    assert!(deleted.iter().any(|row| row.auditable_id == id.to_string()));
+    assert!(
+        selected
+            .iter()
+            .any(|row| row.auditable_id == id.to_string())
+    );
 }
