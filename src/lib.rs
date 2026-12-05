@@ -108,7 +108,9 @@ pub use async_trait;
 
 pub use auditable::Auditable;
 pub use audits::Entity as Audits;
-pub use bulk::{delete_by_id, delete_many, insert_many, update_many};
+pub use bulk::{
+    audited_save_many, audited_upsert, delete_by_id, delete_many, insert_many, update_many,
+};
 pub use context::{
     NO_SCOPE, RequestMetadata, current_request_metadata, current_user_id, scope, scope_comment,
     scope_suspended, scope_with_request,

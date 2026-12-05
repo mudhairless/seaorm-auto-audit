@@ -591,10 +591,11 @@ that builds the application:
 
 ### The bulk wrappers
 
-`insert_many`, `update_many`, `delete_many` and `delete_by_id` mirror the SeaORM
-methods of the same name, read the affected rows as the before state, run the
-write, read the after state back (where the write has one), and write one audit
-row per affected row. The redaction rules are the same as the hook path's.
+`insert_many`, `update_many`, `delete_many`, `delete_by_id`, `audited_upsert`
+and `audited_save_many` mirror the SeaORM methods of the same name, read the
+affected rows as the before state, run the write, read the after state back
+(where the write has one), and write one audit row per affected row. The
+redaction rules are the same as the hook path's.
 
 ```rust
 let txn = db.begin().await?;
@@ -603,6 +604,8 @@ seaorm_auto_audit::insert_many::<users::Entity, _, _>(&txn, models).await?;
 seaorm_auto_audit::update_many::<users::Entity, _>(&txn, filter, values).await?;
 seaorm_auto_audit::delete_many::<users::Entity, _>(&txn, filter).await?;
 seaorm_auto_audit::delete_by_id::<users::Entity, _, _>(&txn, id).await?;
+seaorm_auto_audit::audited_upsert::<users::Entity, _>(&txn, models).await?;
+seaorm_auto_audit::audited_save_many::<users::Entity, _>(&txn, active_models).await?;
 
 txn.commit().await?;
 ```
@@ -612,6 +615,12 @@ transaction, so the writes and their audit rows commit or roll back together.
 They also require an audit scope, exactly like the hooks. `update_many`
 cannot change a row's primary key: a `values` model that sets a key column is
 rejected, because the trail is keyed by the row's existing key.
+
+`audited_upsert` and `audited_save_many` can create or update per row, so they
+classify each row by reading the table before and after the write, never by
+driver return values. An affected-row count means different things on MySQL and
+Postgres, but "the key was absent before and present after" means a create
+everywhere.
 
 `insert_many` needs the inserted rows to write their `create` audit rows. On
 Postgres and SQLite it reads them back with `RETURNING`. MySQL has no

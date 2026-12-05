@@ -9,6 +9,10 @@ bump could carry a deliberate behavior change, listed under Changed.
 
 ### Added
 
+- `audited_upsert` and `audited_save_many` bulk wrappers for writes that may
+  create or update per row. Each row is classified by reading the table before
+  and after the write (never by driver return values), records a create or
+  update audit row only when that action is audited, and skips unchanged rows.
 - `migration` feature and `seaorm_auto_audit::migration::Migration`
   (implements `sea_orm_migration::MigrationTrait`) create the `audits` table
   and its indexes for SQLite, Postgres, and MySQL, as an alternative to the
