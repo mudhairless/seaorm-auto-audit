@@ -7,6 +7,8 @@ bump could carry a deliberate behavior change, listed under Changed.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-05
+
 ### Added
 
 - `impl_audit_hooks!` accepts optional `after_create`, `after_update`,
