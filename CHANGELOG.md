@@ -9,6 +9,10 @@ bump could carry a deliberate behavior change, listed under Changed.
 
 ### Added
 
+- `migration` feature and `seaorm_auto_audit::migration::Migration`
+  (implements `sea_orm_migration::MigrationTrait`) create the `audits` table
+  and its indexes for SQLite, Postgres, and MySQL, as an alternative to the
+  shipped SQL scripts.
 - Per-entity event subsets via `Auditable::audited_actions()`. The hooks and bulk wrappers skip actions not listed; an empty slice disables auditing for that entity. Explicit `record_read`, `record_reads`, and `record_write` are not gated by the subset.
 - `record_write::<E>(...)` records a create/update/delete through the entity's snapshot pipeline (redaction, exclusions, treatments), requiring a scope and validating argument presence. `write_record` remains available for storing a caller-built record unchanged.
 - `record_select` runs a SeaORM `Select` and records one read row per

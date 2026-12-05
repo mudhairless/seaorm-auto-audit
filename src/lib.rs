@@ -92,6 +92,8 @@ pub mod bulk;
 pub mod context;
 pub mod hooks;
 pub mod id;
+#[cfg(feature = "migration")]
+pub mod migration;
 pub mod prune;
 pub mod record;
 pub mod redact;

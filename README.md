@@ -34,6 +34,9 @@ seaorm-auto-audit = "1.0"
 
 # with the axum middleware helpers:
 seaorm-auto-audit = { version = "1.0", features = ["axum"] }
+
+# with the SeaORM migration that creates the audits table:
+seaorm-auto-audit = { version = "1.0", features = ["migration"] }
 ```
 
 Requires SeaORM 2.0.4 or later (2.x) and Rust 1.94.0 or later.
@@ -63,13 +66,23 @@ Three pieces, and only three:
 
 ### 1. The table
 
-Use the appropriate DDL for your database backend:
+Create the `audits` table either with the shipped SQL scripts or with the
+SeaORM migration.
+
+**SQL scripts (non-migration path):**
 - Postgres: [`sql/setup.postgres.sql`](sql/setup.postgres.sql)
 - MySQL: [`sql/setup.mysql.sql`](sql/setup.mysql.sql)
 - SQLite: [`sql/setup.sqlite.sql`](sql/setup.sqlite.sql)
 
-Copy the columns into the host application's migration. The table is compatible
-with any SeaORM-supported database:
+Copy the columns into the host application's migration.
+
+**SeaORM migration (requires the `migration` feature):** enable the
+`migration` feature and add
+[`seaorm_auto_audit::migration::Migration`](https://docs.rs/seaorm-auto-audit/latest/seaorm_auto_audit/migration/struct.Migration.html)
+to your migrator's migration list. The migration creates the same table and
+indexes as the scripts for the backend it runs against.
+
+The table is compatible with any SeaORM-supported database:
 
 | column            | meaning                                             |
 |-------------------|-----------------------------------------------------|

@@ -129,3 +129,53 @@ common::real_database_suite!(uuid_keys, common::Entity, Uuid);
 common::real_database_suite!(integer_keys, common::integer_key::Entity, i64);
 common::real_database_suite!(unsigned_keys, common::unsigned_key::Entity, u64);
 common::real_database_suite!(string_keys, common::string_key::Entity, String);
+
+/// The migration creates a usable audits table on MySQL.
+#[cfg(feature = "migration")]
+#[tokio::test]
+async fn migration_up_supports_hook_write_and_prune() {
+    use sea_orm::{ActiveModelTrait, Set};
+
+    let Some(db) = database().await else {
+        return;
+    };
+
+    // The suite already created the table from the shipped script; running the
+    // migration up again is idempotent and proves it is compatible with this
+    // backend.
+    let schema = sea_orm_migration::SchemaManager::new(&db);
+    sea_orm_migration::MigrationTrait::up(&seaorm_auto_audit::migration::Migration, &schema)
+        .await
+        .expect("migration up should succeed");
+
+    let id = Uuid::new_v4();
+    seaorm_auto_audit::scope(Some("actor-1".to_owned().into()), async {
+        common::ActiveModel {
+            id: Set(id),
+            name: Set("Ada".to_owned()),
+            email: Set(Some("ada@example.com".to_owned())),
+            password_hash: Set(Some("secret".to_owned())),
+            age: Set(36),
+        }
+        .insert(&db)
+        .await
+        .expect("insert should succeed");
+    })
+    .await;
+
+    let audits = audits_of(&db, &id).await;
+    assert_eq!(audits.len(), 1);
+    assert_eq!(audits[0].action, "create");
+
+    let deleted = seaorm_auto_audit::prune(
+        &db,
+        &seaorm_auto_audit::PrunePolicy {
+            keep_latest: Some(0),
+            older_than: None,
+        },
+        seaorm_auto_audit::PruneMode::Delete,
+    )
+    .await
+    .expect("prune should succeed");
+    assert!(deleted.iter().any(|row| row.auditable_id == id.to_string()));
+}
