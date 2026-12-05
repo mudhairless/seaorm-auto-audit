@@ -465,6 +465,30 @@ rows inside a transaction and returns the rows it removed, so pruning and
 backing up the removed history are one step. A policy with neither rule
 set is refused.
 
+### Counting and building a policy
+
+`prune_count` reports how many rows a policy would select, using the same
+selection logic as `prune`. It returns a `PruneCounts` value with `by_age`,
+`by_keep_latest`, and `total`. A row selected by both rules counts once in
+`total`, which matches the number of rows `prune` would delete.
+
+```rust
+use std::time::Duration;
+use seaorm_auto_audit::{PrunePolicy, prune_count};
+
+let policy = PrunePolicy::builder()
+    .keep_latest(100)
+    .older_than(Duration::from_secs(90 * 24 * 60 * 60))
+    .build()?;
+
+let counts = prune_count(&db, &policy).await?;
+// counts.by_age, counts.by_keep_latest, counts.total
+```
+
+The builder is the recommended way to construct a policy because `build()`
+refuses a policy with neither rule set. The existing `PrunePolicy::keep_latest`
+and `PrunePolicy::older_than` constructors remain available.
+
 ## Coverage
 
 SeaORM fires the lifecycle hooks only from `ActiveModel`'s own methods.

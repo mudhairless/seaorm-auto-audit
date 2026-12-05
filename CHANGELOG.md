@@ -30,6 +30,11 @@ bump could carry a deliberate behavior change, listed under Changed.
   `Query::insert(...)` sea-query builder entry point. The existing
   `Entity::insert_many` and `Entity::delete_by_id` patterns already
   match their turbofish forms.
+- `prune_count` reports how many rows a policy would select, split into
+  `by_age`, `by_keep_latest`, and distinct `total`. A row matching both
+  rules counts once in `total`, which matches what `prune` would delete.
+- `PrunePolicy::builder()` builds a policy and refuses to finish when
+  neither rule is set, with the same refusal message `prune` uses.
 
 ### Changed
 

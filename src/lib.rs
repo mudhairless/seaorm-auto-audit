@@ -116,6 +116,6 @@ pub use hooks::{
     write_record, write_records,
 };
 pub use id::AuditId;
-pub use prune::{PruneMode, PrunePolicy, prune};
+pub use prune::{PruneCounts, PruneMode, PrunePolicy, prune, prune_count};
 pub use record::{AuditAction, AuditRecord, ColumnChange, UnknownAction};
 pub use redact::{REDACTED, ValueTreatment};
