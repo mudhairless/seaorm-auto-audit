@@ -196,6 +196,27 @@ pub fn insert_bindings(statement: &Statement) -> BTreeMap<String, Value> {
     columns.into_iter().zip(values).collect()
 }
 
+/// The values bound to a multi-row `INSERT` statement, one map per row.
+///
+/// Column order is taken from the statement once; values are chunked by that
+/// width.
+pub fn insert_bindings_all(statement: &Statement) -> Vec<BTreeMap<String, Value>> {
+    let columns = insert_columns(&statement.sql);
+    let values: Vec<Value> = statement
+        .values
+        .as_ref()
+        .map(|values| values.0.clone())
+        .unwrap_or_default();
+    let width = columns.len();
+    if width == 0 {
+        return Vec::new();
+    }
+    values
+        .chunks(width)
+        .map(|row| columns.iter().cloned().zip(row.iter().cloned()).collect())
+        .collect()
+}
+
 /// The column names of an `INSERT` statement, in order.
 pub fn insert_columns(sql: &str) -> Vec<String> {
     let start = sql.find('(').expect("insert statement without columns");

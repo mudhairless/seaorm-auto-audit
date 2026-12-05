@@ -361,6 +361,72 @@ async fn run() -> Result<Vec<String>, String> {
                     }
                 }
             }
+            ("bulk_upsert", "committed") => {
+                let expectations = entry
+                    .values
+                    .as_ref()
+                    .and_then(|v| v.get("expectations"))
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                for expectation in expectations {
+                    let id = expectation.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let expect = expectation
+                        .get("expect")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let title = expectation
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    match expect {
+                        "create" => {
+                            match claim(&mut rows, "create", id, &who, entry.actor.as_str(), |row| {
+                                content_title(&row.after) == Some(title)
+                            }) {
+                                Some(actor) if actor.as_deref() == Some(entry.actor.as_str()) => {}
+                                Some(actor) => violations.push(format!(
+                                    "invariant 1: bulk_upsert create by {who} on {id} carries actor {actor:?}"
+                                )),
+                                None => violations.push(format!(
+                                    "invariant 1: bulk_upsert {who} expected create for {id} (title {title}) but found no audit row"
+                                )),
+                            }
+                        }
+                        "update" => {
+                            match claim(&mut rows, "update", id, &who, entry.actor.as_str(), |row| {
+                                content_title(&row.after) == Some(title)
+                            }) {
+                                Some(actor) if actor.as_deref() == Some(entry.actor.as_str()) => {}
+                                Some(actor) => violations.push(format!(
+                                    "invariant 1: bulk_upsert update by {who} on {id} carries actor {actor:?}"
+                                )),
+                                None => violations.push(format!(
+                                    "invariant 1: bulk_upsert {who} expected update for {id} (title {title}) but found no audit row"
+                                )),
+                            }
+                        }
+                        "unchanged" => {
+                            let orphan = rows.iter().any(|row| {
+                                row.claimed_by.is_none()
+                                    && row.action == "update"
+                                    && row.auditable_id == id
+                                    && row.actor.as_deref() == Some(entry.actor.as_str())
+                                    && content_title(&row.after) == Some(title)
+                                    && content_title(&row.before) == Some(title)
+                            });
+                            if orphan {
+                                violations.push(format!(
+                                    "invariant 1: bulk_upsert {who} expected no audit row for unchanged {id} (title {title}) but found one"
+                                ));
+                            }
+                        }
+                        other => violations.push(format!(
+                            "invariant 1: bulk_upsert {who} has unknown expectation {other} for {id}"
+                        )),
+                    }
+                }
+            }
             ("update", "missing") => {
                 let title = entry
                     .values

@@ -92,6 +92,8 @@ pub mod bulk;
 pub mod context;
 pub mod hooks;
 pub mod id;
+#[cfg(feature = "migration")]
+pub mod migration;
 pub mod prune;
 pub mod record;
 pub mod redact;
@@ -106,16 +108,18 @@ pub use async_trait;
 
 pub use auditable::Auditable;
 pub use audits::Entity as Audits;
-pub use bulk::{delete_by_id, delete_many, insert_many, update_many};
+pub use bulk::{
+    audited_save_many, audited_upsert, delete_by_id, delete_many, insert_many, update_many,
+};
 pub use context::{
-    NO_SCOPE, RequestMetadata, current_request_metadata, current_user_id, scope, scope_suspended,
-    scope_with_request,
+    NO_SCOPE, RequestMetadata, current_request_metadata, current_user_id, scope, scope_comment,
+    scope_suspended, scope_with_request,
 };
 pub use hooks::{
-    after_delete, after_save, before_delete, before_save, record_read, record_reads, write_record,
-    write_records,
+    after_delete, after_save, before_delete, before_save, record_read, record_reads, record_select,
+    record_write, write_record, write_records,
 };
 pub use id::AuditId;
-pub use prune::{PruneMode, PrunePolicy, prune};
+pub use prune::{PruneCounts, PruneMode, PrunePolicy, PrunePolicyBuilder, prune, prune_count};
 pub use record::{AuditAction, AuditRecord, ColumnChange, UnknownAction};
-pub use redact::REDACTED;
+pub use redact::{REDACTED, ValueTreatment};

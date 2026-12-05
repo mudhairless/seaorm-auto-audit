@@ -3,7 +3,9 @@
 //! SeaORM's lifecycle hooks fire only from `ActiveModel`'s own methods, so
 //! `Entity::insert_many`, `Entity::update_many`, `Entity::delete_many` and
 //! `Entity::delete_by_id` leave no audit trail on their own. These wrappers
-//! are the sanctioned way to use them on an audited table:
+//! are the sanctioned way to use them on an audited table. The same applies to
+//! bulk upserts and saves, which [`audited_upsert`] and [`audited_save_many`]
+//! cover:
 //!
 //! ```ignore
 //! let txn = db.begin().await?;
@@ -30,10 +32,10 @@
 
 use std::collections::HashMap;
 
-use sea_orm::sea_query::IntoValueTuple;
+use sea_orm::sea_query::{IntoValueTuple, OnConflict};
 use sea_orm::{
     ActiveModelTrait, ActiveValue, ColumnTrait, Condition, ConnectionTrait, DbBackend, DbErr,
-    DeleteResult, EntityTrait, IntoActiveModel, Iterable, ModelTrait, PrimaryKeyToColumn,
+    DeleteResult, EntityTrait, Iden, IntoActiveModel, Iterable, ModelTrait, PrimaryKeyToColumn,
     PrimaryKeyTrait, QueryFilter, UpdateResult, Value,
 };
 
@@ -67,13 +69,14 @@ where
     C: ConnectionTrait,
     I: IntoIterator<Item = E::ActiveModel>,
 {
-    if !is_suspended() {
-        with_context(|_| ())?;
-    }
-
     let models: Vec<E::ActiveModel> = models.into_iter().collect();
     if models.is_empty() {
         return Ok(Vec::new());
+    }
+
+    let audited = !is_suspended() && E::audited_actions().contains(&AuditAction::Create);
+    if audited {
+        with_context(|_| ())?;
     }
     let keys = explicit_keys::<E>(&models)?;
 
@@ -107,15 +110,19 @@ where
         }
     }
 
-    if is_suspended() {
+    if !audited {
         return Ok(inserted);
     }
 
     let mut records = Vec::with_capacity(inserted.len());
     for model in &inserted {
         let mut after = to_json::<E>(model)?;
-        redact::drop_columns(&mut after, E::redacted_columns());
-        redact::drop_columns(&mut after, E::excluded_columns());
+        redact::prepare_snapshot(
+            &mut after,
+            E::redacted_columns(),
+            E::excluded_columns(),
+            E::modified_columns(),
+        );
         records.push(build_record(
             E::default().table_name(),
             E::audit_id(model)?,
@@ -155,7 +162,8 @@ where
     E: Auditable,
     C: ConnectionTrait,
 {
-    if !is_suspended() {
+    let audited = !is_suspended() && E::audited_actions().contains(&AuditAction::Update);
+    if audited {
         with_context(|_| ())?;
     }
 
@@ -173,14 +181,14 @@ where
         }
     }
 
-    let before_models = if is_suspended() {
-        Vec::new()
-    } else {
+    let before_models = if audited {
         E::find().filter(filter.clone()).all(db).await?
+    } else {
+        Vec::new()
     };
     let result = E::update_many().set(values).filter(filter).exec(db).await?;
 
-    if is_suspended() {
+    if !audited {
         return Ok(result);
     }
 
@@ -203,9 +211,13 @@ where
         match after_by_id.remove(&id) {
             Some(after_model) => {
                 let mut after = to_json::<E>(&after_model)?;
-                redact::drop_columns(&mut before, E::excluded_columns());
-                redact::drop_columns(&mut after, E::excluded_columns());
-                redact::reconcile(&mut before, &mut after, E::redacted_columns());
+                redact::prepare_update(
+                    &mut before,
+                    &mut after,
+                    E::redacted_columns(),
+                    E::excluded_columns(),
+                    E::modified_columns(),
+                );
                 // A row the update left exactly as it was changed nothing:
                 // no audit row for it, though other rows may have changed.
                 if !redact::holds_no_change(&before, &after) {
@@ -221,8 +233,12 @@ where
             None => {
                 // The row stopped existing as part of the update (a trigger,
                 // or a delete racing the update). Record what was there.
-                redact::drop_columns(&mut before, E::redacted_columns());
-                redact::drop_columns(&mut before, E::excluded_columns());
+                redact::prepare_snapshot(
+                    &mut before,
+                    E::redacted_columns(),
+                    E::excluded_columns(),
+                    E::modified_columns(),
+                );
                 records.push(build_record(
                     E::default().table_name(),
                     id,
@@ -256,26 +272,31 @@ where
     E: Auditable,
     C: ConnectionTrait,
 {
-    if !is_suspended() {
+    let audited = !is_suspended() && E::audited_actions().contains(&AuditAction::Delete);
+    if audited {
         with_context(|_| ())?;
     }
 
-    let before_models = if is_suspended() {
-        Vec::new()
-    } else {
+    let before_models = if audited {
         E::find().filter(filter.clone()).all(db).await?
+    } else {
+        Vec::new()
     };
     let result = E::delete_many().filter(filter).exec(db).await?;
 
-    if is_suspended() {
+    if !audited {
         return Ok(result);
     }
 
     let mut records = Vec::with_capacity(before_models.len());
     for model in &before_models {
         let mut before = to_json::<E>(model)?;
-        redact::drop_columns(&mut before, E::redacted_columns());
-        redact::drop_columns(&mut before, E::excluded_columns());
+        redact::prepare_snapshot(
+            &mut before,
+            E::redacted_columns(),
+            E::excluded_columns(),
+            E::modified_columns(),
+        );
         records.push(build_record(
             E::default().table_name(),
             E::audit_id(model)?,
@@ -407,4 +428,322 @@ where
     }
 
     Ok(rows)
+}
+
+/// The `ON CONFLICT` clause for an upsert on `E`'s primary key: on a
+/// conflicting key, every non-primary-key column is updated.
+fn on_conflict_for<E: EntityTrait>() -> OnConflict {
+    let pk: Vec<E::Column> = <E::PrimaryKey as Iterable>::iter()
+        .map(|key| key.into_column())
+        .collect();
+    let pk_names: Vec<String> = pk.iter().map(Iden::to_string).collect();
+    let update: Vec<E::Column> = E::Column::iter()
+        .filter(|column| !pk_names.contains(&Iden::to_string(column)))
+        .collect();
+    let mut on_conflict = OnConflict::columns(pk);
+    on_conflict.update_columns(update);
+    on_conflict
+}
+
+/// Insert or update many rows and audit each one as the action it performed.
+///
+/// The write is a single `INSERT ... ON CONFLICT` per chunk, updating every
+/// non-primary-key column when the primary key already exists. The audit
+/// action is decided by reading the batch's keys before and after the write,
+/// never from driver return values (affected-row counts mean different things
+/// on MySQL and Postgres):
+///
+/// - a key absent before and present after is a `create`;
+/// - a key present on both sides with changed values is an `update`,
+///   snapshotted through the update preparation (changed columns only);
+/// - a key present on both sides unchanged writes no audit row.
+///
+/// The after-read models for the batch's keys are returned, mirroring
+/// [`insert_many`]'s return shape.
+///
+/// # Errors
+///
+/// [`NO_SCOPE`](crate::NO_SCOPE) outside an audit scope (unless
+/// suspended), when [`Auditable::audit_id`] rejects a row, and with the
+/// database's own errors.
+pub async fn audited_upsert<E, C>(db: &C, models: Vec<E::Model>) -> Result<Vec<E::Model>, DbErr>
+where
+    E: Auditable,
+    E::Model: IntoActiveModel<E::ActiveModel>,
+    C: ConnectionTrait,
+{
+    if models.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let audits_create = !is_suspended() && E::audited_actions().contains(&AuditAction::Create);
+    let audits_update = !is_suspended() && E::audited_actions().contains(&AuditAction::Update);
+    let audited = audits_create || audits_update;
+    if audited {
+        with_context(|_| ())?;
+    }
+
+    let before_by_id: HashMap<AuditId, E::Model> = if audited {
+        select_by_primary_keys::<E, C>(db, &models)
+            .await?
+            .into_iter()
+            .map(|model| Ok((E::audit_id(&model)?, model)))
+            .collect::<Result<_, DbErr>>()?
+    } else {
+        HashMap::new()
+    };
+
+    let on_conflict = on_conflict_for::<E>();
+    for chunk in models.chunks(crate::STATEMENT_CHUNK) {
+        let active_models: Vec<E::ActiveModel> = chunk
+            .iter()
+            .cloned()
+            .map(IntoActiveModel::into_active_model)
+            .collect();
+        E::insert_many(active_models)
+            .on_conflict(on_conflict.clone())
+            .exec(db)
+            .await?;
+    }
+
+    let after_models = select_by_primary_keys::<E, C>(db, &models).await?;
+
+    if !audited {
+        return Ok(after_models);
+    }
+
+    let mut records = Vec::with_capacity(after_models.len());
+    for after_model in &after_models {
+        let id = E::audit_id(after_model)?;
+        match before_by_id.get(&id) {
+            None => {
+                if !audits_create {
+                    continue;
+                }
+                let mut after = to_json::<E>(after_model)?;
+                redact::prepare_snapshot(
+                    &mut after,
+                    E::redacted_columns(),
+                    E::excluded_columns(),
+                    E::modified_columns(),
+                );
+                records.push(build_record(
+                    E::default().table_name(),
+                    id,
+                    AuditAction::Create,
+                    None,
+                    Some(after),
+                )?);
+            }
+            Some(before_model) => {
+                if !audits_update {
+                    continue;
+                }
+                let mut before = to_json::<E>(before_model)?;
+                let mut after = to_json::<E>(after_model)?;
+                redact::prepare_update(
+                    &mut before,
+                    &mut after,
+                    E::redacted_columns(),
+                    E::excluded_columns(),
+                    E::modified_columns(),
+                );
+                if !redact::holds_no_change(&before, &after) {
+                    records.push(build_record(
+                        E::default().table_name(),
+                        id,
+                        AuditAction::Update,
+                        Some(before),
+                        Some(after),
+                    )?);
+                }
+            }
+        }
+    }
+    write_records(db, &records).await?;
+
+    Ok(after_models)
+}
+
+/// Save many active models and audit each one as the action it performed.
+///
+/// Mirrors [`update_many`]'s shape for active models that may be inserts or
+/// updates: an active model with an unset primary key is inserted; one with a
+/// set primary key is written as an upsert on that key. The before-read covers
+/// the set-key subset in one query. Classification is by reads, never by
+/// driver return values: a key absent before and present after is a `create`
+/// (including a set key that was not in the table), a key present on both
+/// sides with changed values is an `update`, and an unchanged row writes no
+/// audit row.
+///
+/// The after-read models for the batch's keys are returned.
+///
+/// # Errors
+///
+/// [`NO_SCOPE`](crate::NO_SCOPE) outside an audit scope (unless
+/// suspended). On MySQL, fails when any unset-key model cannot be read back
+/// because MySQL cannot generate primary keys for a bulk insert. Also fails
+/// when [`Auditable::audit_id`] rejects a row, and with the database's own
+/// errors.
+pub async fn audited_save_many<E, C>(
+    db: &C,
+    active_models: Vec<E::ActiveModel>,
+) -> Result<Vec<E::Model>, DbErr>
+where
+    E: Auditable,
+    E::Model: IntoActiveModel<E::ActiveModel>,
+    C: ConnectionTrait,
+{
+    if active_models.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let audits_create = !is_suspended() && E::audited_actions().contains(&AuditAction::Create);
+    let audits_update = !is_suspended() && E::audited_actions().contains(&AuditAction::Update);
+    let audited = audits_create || audits_update;
+    if audited {
+        with_context(|_| ())?;
+    }
+
+    let mut insert_models: Vec<E::ActiveModel> = Vec::new();
+    let mut upsert_models: Vec<E::ActiveModel> = Vec::new();
+    let mut upsert_keys: Vec<Vec<Value>> = Vec::new();
+    for active_model in active_models {
+        match explicit_key_of::<E>(&active_model)? {
+            Some(key) => {
+                upsert_keys.push(key);
+                upsert_models.push(active_model);
+            }
+            None => insert_models.push(active_model),
+        }
+    }
+
+    let before_by_id: HashMap<AuditId, E::Model> = if audited && !upsert_keys.is_empty() {
+        select_by_key_values::<E, C>(db, &upsert_keys)
+            .await?
+            .into_iter()
+            .map(|model| Ok((E::audit_id(&model)?, model)))
+            .collect::<Result<_, DbErr>>()?
+    } else {
+        HashMap::new()
+    };
+
+    let mut result: Vec<E::Model> = Vec::with_capacity(insert_models.len() + upsert_models.len());
+
+    // Unset-key active models are plain inserts.
+    if !insert_models.is_empty() {
+        let keys = explicit_keys::<E>(&insert_models)?;
+        let mut inserted: Vec<E::Model> = Vec::with_capacity(insert_models.len());
+        if db.get_database_backend() == DbBackend::MySql {
+            let Some(keys) = keys else {
+                return Err(DbErr::Custom(format!(
+                    "seaorm-auto-audit: MySQL cannot generate primary keys for `{}` inside \
+                     `audited_save_many` — set the primary key on every model, or insert them \
+                     one at a time inside an audit scope",
+                    E::default().table_name()
+                )));
+            };
+            for (chunk, key_chunk) in insert_models
+                .chunks(crate::STATEMENT_CHUNK)
+                .zip(keys.chunks(crate::STATEMENT_CHUNK))
+            {
+                E::insert_many(chunk.to_vec()).exec(db).await?;
+                inserted.extend(select_by_key_values::<E, C>(db, key_chunk).await?);
+            }
+        } else {
+            for chunk in insert_models.chunks(crate::STATEMENT_CHUNK) {
+                inserted.extend(
+                    E::insert_many(chunk.to_vec())
+                        .exec_with_returning(db)
+                        .await?,
+                );
+            }
+        }
+        result.extend(inserted);
+    }
+
+    // Set-key active models are upserts (a missing key becomes an insert).
+    if !upsert_models.is_empty() {
+        let on_conflict = on_conflict_for::<E>();
+        for chunk in upsert_models.chunks(crate::STATEMENT_CHUNK) {
+            E::insert_many(chunk.to_vec())
+                .on_conflict(on_conflict.clone())
+                .exec(db)
+                .await?;
+        }
+        let after_upserts = select_by_key_values::<E, C>(db, &upsert_keys).await?;
+        result.extend(after_upserts);
+    }
+
+    if !audited {
+        return Ok(result);
+    }
+
+    let mut records: Vec<crate::record::AuditRecord> = Vec::new();
+    for model in &result {
+        let id = E::audit_id(model)?;
+        match before_by_id.get(&id) {
+            None => {
+                if !audits_create {
+                    continue;
+                }
+                let mut after = to_json::<E>(model)?;
+                redact::prepare_snapshot(
+                    &mut after,
+                    E::redacted_columns(),
+                    E::excluded_columns(),
+                    E::modified_columns(),
+                );
+                records.push(build_record(
+                    E::default().table_name(),
+                    id,
+                    AuditAction::Create,
+                    None,
+                    Some(after),
+                )?);
+            }
+            Some(before_model) => {
+                if !audits_update {
+                    continue;
+                }
+                let mut before = to_json::<E>(before_model)?;
+                let mut after = to_json::<E>(model)?;
+                redact::prepare_update(
+                    &mut before,
+                    &mut after,
+                    E::redacted_columns(),
+                    E::excluded_columns(),
+                    E::modified_columns(),
+                );
+                if !redact::holds_no_change(&before, &after) {
+                    records.push(build_record(
+                        E::default().table_name(),
+                        id,
+                        AuditAction::Update,
+                        Some(before),
+                        Some(after),
+                    )?);
+                }
+            }
+        }
+    }
+    write_records(db, &records).await?;
+
+    Ok(result)
+}
+
+/// The primary key values of one active model, or `None` when any key column
+/// is unset.
+fn explicit_key_of<E>(am: &E::ActiveModel) -> Result<Option<Vec<Value>>, DbErr>
+where
+    E: EntityTrait,
+{
+    let mut row = Vec::new();
+    for primary_key in <E::PrimaryKey as Iterable>::iter() {
+        match am.get(primary_key.into_column()).into_value() {
+            Some(value) => row.push(value),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(row))
 }

@@ -7,6 +7,68 @@ bump could carry a deliberate behavior change, listed under Changed.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-05
+
+### Added
+
+- `impl_audit_hooks!` accepts optional `after_create`, `after_update`,
+  `after_delete`, and `before_update` hooks. The generated hook runs the
+  standard audit logic first, then the caller's function, in the same
+  transaction; an error rolls the write and its audit row back together.
+  `before_update` may modify the active model before it is saved.
+- `audited_upsert` and `audited_save_many` bulk wrappers for writes that may
+  create or update per row. Each row is classified by reading the table before
+  and after the write (never by driver return values), records a create or
+  update audit row only when that action is audited, and skips unchanged rows.
+- `migration` feature and `seaorm_auto_audit::migration::Migration`
+  (implements `sea_orm_migration::MigrationTrait`) create the `audits` table
+  and its indexes for SQLite, Postgres, and MySQL, as an alternative to the
+  shipped SQL scripts.
+- Per-entity event subsets via `Auditable::audited_actions()`. The hooks and bulk wrappers skip actions not listed; an empty slice disables auditing for that entity. Explicit `record_read`, `record_reads`, and `record_write` are not gated by the subset.
+- `record_write::<E>(...)` records a create/update/delete through the entity's snapshot pipeline (redaction, exclusions, treatments), requiring a scope and validating argument presence. `write_record` remains available for storing a caller-built record unchanged.
+- `record_select` runs a SeaORM `Select` and records one read row per
+  returned model, with that model's own JSON as the payload (redacted and
+  excluded columns stripped), then returns the models. There is no paginator
+  variant; record each page with `record_select` or `record_reads`.
+- `modified_columns()` declares per-column value treatments (`Redact`,
+  `Mask`, `Base64`, `Custom`) applied to snapshot values before storage.
+  Treatments apply on every hook and bulk write path; update diffing compares
+  treated values. Only `Redact` guarantees the original value does not leak.
+- `scope_comment` stamps an ambient comment on every audit row the hooks
+  and bulk wrappers write inside the scope. An explicit comment passed to
+  `record_read` or `record_reads` wins over the scope value.
+- `AuditId` now compares equal to `str` and `&str` in both directions and
+  implements `AsRef<str>` and `Borrow<str>`, so a `HashMap<AuditId, V>` can
+  be looked up by `&str` key.
+- `seaorm-auto-audit-check` accepts `--version` and `--format json`
+  (`text` remains the default). JSON output reports `violations` and
+  `checked_files`; scan failures emit a JSON error on stderr and still
+  exit 2.
+- The coverage checker flags turbofish entity write shapes
+  (`Entity::insert::<`, `Entity::update::<`) and the
+  `Query::insert(...)` sea-query builder entry point. The existing
+  `Entity::insert_many` and `Entity::delete_by_id` patterns already
+  match their turbofish forms.
+- `prune_count` reports how many rows a policy would select, split into
+  `by_age`, `by_keep_latest`, and distinct `total`. A row matching both
+  rules counts once in `total`, which matches what `prune` would delete.
+- `PrunePolicy::builder()` builds a policy and refuses to finish when
+  neither rule is set, with the same refusal message `prune` uses.
+
+### Changed
+
+- An empty `insert_many` now returns an empty vector even outside an audit
+  scope or inside a suspended scope, instead of failing with `NO_SCOPE`.
+- The `scope_suspended` docs now state that suspension silences recording,
+  not validation: the bulk wrappers keep their write-shape guards while
+  suspended.
+
+### Fixed
+
+- The SQLite setup script now defaults `audits.created_at` to an RFC 3339 UTC
+  timestamp with an explicit offset, so a row inserted without supplying
+  `created_at` can be read back through the `Audits` entity.
+
 ## [1.0.0] - 2026-10-28
 
 First stable release. The public API as reviewed for 1.0 is the

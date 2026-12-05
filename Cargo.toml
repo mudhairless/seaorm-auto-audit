@@ -1,6 +1,6 @@
 [package]
 name = "seaorm-auto-audit"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.94.0"
 description = "Automatic audit trails for SeaORM entities: lifecycle hooks, a task-local actor, before/after snapshots and credential redaction."
@@ -21,9 +21,12 @@ path = "src/bin/check.rs"
 default = []
 # Middleware helpers for scoping the audit context around an HTTP request.
 axum = ["dep:axum", "dep:axum-client-ip"]
+# A SeaORM migration that creates the `audits` table.
+migration = ["dep:sea-orm-migration"]
 
 [dependencies]
 async-trait = "0.1.89"
+base64 = "0.22"
 chrono = { version = "0.4.42", features = ["serde"] }
 sea-orm = { version = "2.0.4", default-features = false, features = [
     "macros",
@@ -31,6 +34,7 @@ sea-orm = { version = "2.0.4", default-features = false, features = [
     "with-json",
     "with-uuid",
 ] }
+sea-orm-migration = { version = "2.0.4", default-features = false, optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tokio = { version = "1.54.0", features = ["rt"] }
@@ -49,9 +53,10 @@ sea-orm = { version = "2.0.4", features = [
     "sqlx-mysql",
     "sqlx-sqlite",
 ] }
+sea-orm-migration = { version = "2.0.4", default-features = false, features = ["sqlx-sqlite"] }
 tempfile = "3.23.0"
 tokio = { version = "1.54.0", features = ["full"] }
 tower = { version = "0.5.2", features = ["util"] }
 
 [package.metadata.docs.rs]
-features = ["axum"]
+features = ["axum", "migration"]

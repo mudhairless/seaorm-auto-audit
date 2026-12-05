@@ -53,6 +53,15 @@ fn actor_for(name: &str) -> String {
     format!("00000000-0000-4000-8000-{:012}", n + 1)
 }
 
+#[derive(Clone)]
+struct UpsertRow {
+    id: Uuid,
+    title: String,
+    body: String,
+    secret_token: String,
+    internal_note: String,
+}
+
 struct Writer {
     name: String,
     actor: String,
@@ -64,6 +73,7 @@ struct Writer {
     own_rows: Vec<Uuid>,
     bulk_rows: Vec<Uuid>,
     hot_rows: Vec<Uuid>,
+    upsert_rows: Vec<UpsertRow>,
     counts: BTreeMap<String, u64>,
 }
 
@@ -375,6 +385,124 @@ impl Writer {
         }
     }
 
+    async fn op_bulk_upsert(&mut self) {
+        let api = self.api();
+        let list = format!("upsert-{}", self.name);
+        let mut items: Vec<JsonValue> = Vec::new();
+        let mut sentinels: Vec<String> = Vec::new();
+        let mut expectations: Vec<JsonValue> = Vec::new();
+        let mut row_ids: Vec<Uuid> = Vec::new();
+
+        // Fresh key => create.
+        let (secret, excluded) = self.fresh_sentinels();
+        let id = Uuid::new_v4();
+        let title = self.title("upsert-new");
+        let body_text = format!("body of {title}");
+        items.push(json!({
+            "id": id,
+            "title": title,
+            "body": body_text,
+            "secret_token": secret,
+            "internal_note": excluded,
+        }));
+        sentinels.push(secret.clone());
+        sentinels.push(excluded.clone());
+        expectations.push(json!({"id": id.to_string(), "expect": "create", "title": title}));
+        row_ids.push(id);
+        let new_row = UpsertRow {
+            id,
+            title: title.clone(),
+            body: body_text.clone(),
+            secret_token: secret,
+            internal_note: excluded,
+        };
+
+        // Existing key, changed values => update.
+        let mut changed_idx: Option<usize> = None;
+        let mut changed_row: Option<UpsertRow> = None;
+        if !self.upsert_rows.is_empty() {
+            let idx = self.rng.random_range(0..self.upsert_rows.len());
+            changed_idx = Some(idx);
+            let (secret, excluded) = self.fresh_sentinels();
+            let existing = self.upsert_rows[idx].clone();
+            let title = self.title("upsert-upd");
+            let body_text = format!("body of {title}");
+            items.push(json!({
+                "id": existing.id,
+                "title": title,
+                "body": body_text,
+                "secret_token": secret,
+                "internal_note": excluded,
+            }));
+            sentinels.push(secret.clone());
+            sentinels.push(excluded.clone());
+            expectations
+                .push(json!({"id": existing.id.to_string(), "expect": "update", "title": title}));
+            row_ids.push(existing.id);
+            changed_row = Some(UpsertRow {
+                id: existing.id,
+                title,
+                body: body_text,
+                secret_token: secret,
+                internal_note: excluded,
+            });
+        }
+
+        // Existing key, identical values => no audit row.
+        if !self.upsert_rows.is_empty() {
+            let mut idx = self.rng.random_range(0..self.upsert_rows.len());
+            if Some(idx) == changed_idx && self.upsert_rows.len() > 1 {
+                idx = (idx + 1) % self.upsert_rows.len();
+            }
+            if Some(idx) != changed_idx {
+                let existing = self.upsert_rows[idx].clone();
+                items.push(json!({
+                    "id": existing.id,
+                    "title": existing.title,
+                    "body": existing.body,
+                    "secret_token": existing.secret_token,
+                    "internal_note": existing.internal_note,
+                }));
+                expectations.push(json!({"id": existing.id.to_string(), "expect": "unchanged", "title": existing.title}));
+                row_ids.push(existing.id);
+            }
+        }
+
+        let body = json!({ "list_name": list, "items": items });
+        let (status, resp) = self
+            .send(
+                &api,
+                reqwest::Method::POST,
+                "/notes/bulk-upsert",
+                Some(body),
+            )
+            .await;
+        if status == 200 {
+            if let (Some(idx), Some(row)) = (changed_idx, changed_row) {
+                self.upsert_rows[idx] = row;
+            }
+            self.upsert_rows.push(new_row);
+            let _ = resp;
+            self.entry(
+                "bulk_upsert",
+                row_ids,
+                Some(list),
+                "committed",
+                Some(json!({ "expectations": expectations })),
+                sentinels,
+            );
+        } else {
+            self.entry(
+                "bulk_upsert",
+                row_ids,
+                Some(list),
+                "error",
+                Some(json!({ "http_status": status, "expectations": expectations })),
+                sentinels,
+            );
+        }
+    }
+
     async fn op_transact_fail(&mut self) {
         let mut pool = self.hot_rows.clone();
         pool.extend(self.own_rows.iter().copied());
@@ -454,10 +582,11 @@ impl Writer {
             42..=55 => self.op_update(true).await,
             56..=62 => self.op_delete().await,
             63..=72 => self.op_read().await,
-            73..=80 => self.op_bulk_create().await,
-            81..=86 => self.op_bulk_update().await,
-            87..=89 => self.op_bulk_delete().await,
-            90..=95 => self.op_transact_fail().await,
+            73..=79 => self.op_bulk_create().await,
+            80..=84 => self.op_bulk_update().await,
+            85..=87 => self.op_bulk_delete().await,
+            88..=93 => self.op_bulk_upsert().await,
+            94..=97 => self.op_transact_fail().await,
             _ => self.op_import().await,
         }
     }
@@ -583,6 +712,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         own_rows: vec![],
         bulk_rows: vec![],
         hot_rows: vec![],
+        upsert_rows: vec![],
         counts: BTreeMap::new(),
     };
     writer.hot_rows = hot_rows(&mut writer, &log_dir, hot_count).await;

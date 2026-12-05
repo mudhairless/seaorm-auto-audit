@@ -17,6 +17,7 @@
 //! let id = AuditId::from("user_42");
 //! ```
 
+use std::borrow::Borrow;
 use std::fmt;
 
 use sea_orm::{DbErr, Value};
@@ -141,5 +142,29 @@ impl PartialEq<Uuid> for AuditId {
 impl PartialEq<AuditId> for Uuid {
     fn eq(&self, other: &AuditId) -> bool {
         other == self
+    }
+}
+
+impl PartialEq<AuditId> for str {
+    fn eq(&self, other: &AuditId) -> bool {
+        self == other.0
+    }
+}
+
+impl PartialEq<AuditId> for &str {
+    fn eq(&self, other: &AuditId) -> bool {
+        *self == other.0
+    }
+}
+
+impl AsRef<str> for AuditId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Borrow<str> for AuditId {
+    fn borrow(&self) -> &str {
+        &self.0
     }
 }

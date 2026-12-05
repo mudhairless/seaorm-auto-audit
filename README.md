@@ -34,9 +34,12 @@ seaorm-auto-audit = "1.0"
 
 # with the axum middleware helpers:
 seaorm-auto-audit = { version = "1.0", features = ["axum"] }
+
+# with the SeaORM migration that creates the audits table:
+seaorm-auto-audit = { version = "1.0", features = ["migration"] }
 ```
 
-Requires SeaORM 2.0 and Rust 1.94.0 or later.
+Requires SeaORM 2.0.4 or later (2.x) and Rust 1.94.0 or later.
 
 For a runnable end-to-end version, see `examples/basic.rs`
 (`cargo run --example basic`): one entity, a suspended seed write, a
@@ -63,13 +66,23 @@ Three pieces, and only three:
 
 ### 1. The table
 
-Use the appropriate DDL for your database backend:
+Create the `audits` table either with the shipped SQL scripts or with the
+SeaORM migration.
+
+**SQL scripts (non-migration path):**
 - Postgres: [`sql/setup.postgres.sql`](sql/setup.postgres.sql)
 - MySQL: [`sql/setup.mysql.sql`](sql/setup.mysql.sql)
 - SQLite: [`sql/setup.sqlite.sql`](sql/setup.sqlite.sql)
 
-Copy the columns into the host application's migration. The table is compatible
-with any SeaORM-supported database:
+Copy the columns into the host application's migration.
+
+**SeaORM migration (requires the `migration` feature):** enable the
+`migration` feature and add
+[`seaorm_auto_audit::migration::Migration`](https://docs.rs/seaorm-auto-audit/latest/seaorm_auto_audit/migration/struct.Migration.html)
+to your migrator's migration list. The migration creates the same table and
+indexes as the scripts for the backend it runs against.
+
+The table is compatible with any SeaORM-supported database:
 
 | column            | meaning                                             |
 |-------------------|-----------------------------------------------------|
@@ -172,6 +185,43 @@ The macro writes the four hook methods, each of which calls the shared helper
 and nothing else. Writing them by hand works just as well — the logic stays in
 the crate either way.
 
+To run your own code as part of an audited write, pass options after the two
+type arguments. Each option is a closure or a path to an async function, at
+most once, in any order:
+
+```rust
+seaorm_auto_audit::impl_audit_hooks!(Post::Entity, Post::ActiveModel,
+    after_create: |model, db| async move {
+        // runs after the create audit row is written
+        Ok(())
+    },
+    after_update: |model, db| async move { Ok(()) },
+    after_delete: |am, db| async move { Ok(()) },
+    before_update: |am, db| async move {
+        // may modify `am`; the returned model is saved and audited
+        Ok(am)
+    },
+);
+```
+
+The four options are:
+
+- `after_create` / `after_update`: run in `after_save` for an insert or an
+  update, after the standard audit logic. Signature:
+  `Fn(&Model, &C) -> Future<Output = Result<(), DbErr>>`.
+- `after_delete`: runs in `after_delete`, after the standard audit logic.
+  Signature: `Fn(&ActiveModel, &C) -> Future<Output = Result<(), DbErr>>`.
+- `before_update`: runs in `before_save` for an update (never for an insert),
+  after the standard `before_save` logic (so the before-state stash is already
+  taken). Signature:
+  `Fn(ActiveModel, &C) -> Future<Output = Result<ActiveModel, DbErr>>`; the
+  returned active model is the one that gets saved.
+
+The standard audit logic runs first, then your function, inside the same
+transaction as the write. An error from your function makes the whole audited
+write fail and rolls the data change and its audit row back together. They are
+extensions of the audited write, not fire-and-forget side effects.
+
 If the entities are generated (sea-orm-codegen), keep the hooks in a
 hand-written module rather than in the generated file: the file is rewritten
 on every regeneration. Exactly one `impl ActiveModelBehavior` may exist per
@@ -194,6 +244,19 @@ seaorm_auto_audit::scope(Some(user_id.into()), next.run(req)).await;
 // a background job, or a webhook: nobody in particular
 seaorm_auto_audit::scope(None, run_job().await).await;
 ```
+
+`scope_comment` stamps a comment on every audit row the hooks and bulk
+wrappers write inside the scope:
+
+```rust
+seaorm_auto_audit::scope_comment("subscription sync", async {
+    seaorm_auto_audit::scope(None, run_job().await).await;
+})
+.await;
+```
+
+`scope_suspended` runs writes unaudited (for seeders, imports and backfills)
+as a named scope at the call site.
 
 With the `axum` feature, two middleware helpers are included:
 
@@ -290,6 +353,10 @@ looks like a no-op, and nothing says the password was the thing that moved.
 With the rules above, **a redacted column present in an audit row means it
 changed, and no audit row ever holds a hash**.
 
+The marker string is reserved: a real stored value that is literally
+`"[redacted]"` is indistinguishable from a redaction, and an update to or from
+that value is reported as a change.
+
 The names in `redacted_columns()` and `excluded_columns()` are database
 column names (the column's `column_name`), not Rust field names and not
 serde names. Snapshots are keyed by column name, and the lists are
@@ -308,6 +375,49 @@ belongs there, a timestamp or counter that changes on every write, and an
 update that touches only excluded columns writes no audit row. Redaction
 says "this changed, but you may not see it"; exclusion says "this is not
 worth recording".
+
+### Value modifiers
+
+`modified_columns()` declares a per-column transformation for values that
+should be stored in a different form. The key is the database column name,
+the same as the other column lists.
+
+```rust
+impl seaorm_auto_audit::Auditable for users::Entity {
+    fn modified_columns() -> &'static [(&'static str, seaorm_auto_audit::ValueTreatment)] {
+        &[
+            ("password_hash", seaorm_auto_audit::ValueTreatment::Redact),
+            ("email", seaorm_auto_audit::ValueTreatment::Mask { keep_start: 2, keep_end: 2 }),
+            ("ssn", seaorm_auto_audit::ValueTreatment::Base64),
+            ("note", seaorm_auto_audit::ValueTreatment::Custom(|value| {
+                serde_json::json!(value.as_str().map(str::len))
+            })),
+        ]
+    }
+}
+```
+
+`Redact` is the existing redaction behavior: the column is dropped from
+create and delete snapshots, and a change is recorded as the `"[redacted]"`
+marker on both sides of an update. `Mask` keeps the first and last
+characters of the value's string form and replaces the middle with `***`
+(short values become `********`). `Base64` stores the standard base64
+encoding of the value's JSON text. `Custom` stores whatever the function
+returns.
+
+Precedence per column: excluded wins over treated, treated wins over
+redacted, redacted wins over plain storage. A column listed in both
+`modified_columns()` and `redacted_columns()` gets its treatment.
+
+**Only `Redact` guarantees that the original value does not leak.** `Mask`
+leaves the kept edges in the clear. `Base64` is an encoding, not a
+protection; anyone can decode it. A `Custom` function is the caller's
+responsibility. A model that must not leak a value uses `Redact` (or
+`redacted_columns()`).
+
+Update diffing compares the treated values. A change that the treatment
+hides (for example, a change only in the masked middle of a string)
+produces no audit row.
 
 ## Transactions are part of the design
 
@@ -355,15 +465,35 @@ seaorm_auto_audit::record_reads::<users::Entity>(
 .await?;
 ```
 
+`record_select` is the one-call replacement for running a select and then
+calling `record_reads`. It runs the select, records one read per returned
+model with that model's own JSON as the payload (redacted and excluded
+columns stripped the same way), and returns the models:
+
+```rust
+let page = seaorm_auto_audit::record_select::<users::Entity, _>(
+    &db,
+    users::Entity::find().filter(users::Column::Active.eq(true)),
+    Some("active users listed"),
+)
+.await?;
+```
+
+There is no paginator variant. SeaORM paginators fetch per page with their
+own calls; record each page by running `record_select` on the page's select
+or `record_reads` on the fetched models.
+
 A read record is an event, not a state: action `read`, the row, the actor
 and the request, no before or after snapshot of the row. The optional
 comment, in the caller's words, is what tells a deliberate viewing apart
-from a row surfacing in search results. The optional `fetched` object
-records what the read exposed: its keys name the columns (the values are
-the caller's choice, the observed values or `null` for columns-only), and
-it is stored as the record's after content, with any key named by
-`redacted_columns()` or `excluded_columns()` stripped first. A scope is
-required, as for any audit row.
+from a row surfacing in search results. An explicit comment wins; when no
+explicit comment is given, the ambient `scope_comment` value is used, if
+one is in scope. The optional `fetched` object records what the read
+exposed: its keys name the columns (the values are the caller's choice,
+the observed values or `null` for columns-only), and it is stored as the
+record's after content, with any key named by `redacted_columns()` or
+`excluded_columns()` stripped first. A scope is required, as for any audit
+row.
 
 The limitation is plain: only marked reads are logged. A call site the
 application forgets to mark is a silent gap, and no checker can find it,
@@ -373,6 +503,10 @@ agent asked to audit the call sites is a reasonable substitute.)
 
 A step-by-step version of the call-site audit for a coding agent ships
 in [`skills/find-unmarked-reads`](skills/find-unmarked-reads/SKILL.md).
+
+### Manual write records
+
+Writes that bypass the hooks can still be audited. `record_write::<E>(...)` builds snapshots through the entity's pipeline (redaction, exclusions, treatments). `write_record(...)` stores an `AuditRecord` exactly as given.
 
 ## Pruning
 
@@ -398,6 +532,30 @@ policy is inspectable before it is trusted; `Delete` removes the selected
 rows inside a transaction and returns the rows it removed, so pruning and
 backing up the removed history are one step. A policy with neither rule
 set is refused.
+
+### Counting and building a policy
+
+`prune_count` reports how many rows a policy would select, using the same
+selection logic as `prune`. It returns a `PruneCounts` value with `by_age`,
+`by_keep_latest`, and `total`. A row selected by both rules counts once in
+`total`, which matches the number of rows `prune` would delete.
+
+```rust
+use std::time::Duration;
+use seaorm_auto_audit::{PrunePolicy, prune_count};
+
+let policy = PrunePolicy::builder()
+    .keep_latest(100)
+    .older_than(Duration::from_secs(90 * 24 * 60 * 60))
+    .build()?;
+
+let counts = prune_count(&db, &policy).await?;
+// counts.by_age, counts.by_keep_latest, counts.total
+```
+
+The builder is the recommended way to construct a policy because `build()`
+refuses a policy with neither rule set. The existing `PrunePolicy::keep_latest`
+and `PrunePolicy::older_than` constructors remain available.
 
 ## Coverage
 
@@ -470,10 +628,11 @@ that builds the application:
 
 ### The bulk wrappers
 
-`insert_many`, `update_many`, `delete_many` and `delete_by_id` mirror the SeaORM
-methods of the same name, read the affected rows as the before state, run the
-write, read the after state back (where the write has one), and write one audit
-row per affected row. The redaction rules are the same as the hook path's.
+`insert_many`, `update_many`, `delete_many`, `delete_by_id`, `audited_upsert`
+and `audited_save_many` mirror the SeaORM methods of the same name, read the
+affected rows as the before state, run the write, read the after state back
+(where the write has one), and write one audit row per affected row. The
+redaction rules are the same as the hook path's.
 
 ```rust
 let txn = db.begin().await?;
@@ -482,6 +641,8 @@ seaorm_auto_audit::insert_many::<users::Entity, _, _>(&txn, models).await?;
 seaorm_auto_audit::update_many::<users::Entity, _>(&txn, filter, values).await?;
 seaorm_auto_audit::delete_many::<users::Entity, _>(&txn, filter).await?;
 seaorm_auto_audit::delete_by_id::<users::Entity, _, _>(&txn, id).await?;
+seaorm_auto_audit::audited_upsert::<users::Entity, _>(&txn, models).await?;
+seaorm_auto_audit::audited_save_many::<users::Entity, _>(&txn, active_models).await?;
 
 txn.commit().await?;
 ```
@@ -491,6 +652,12 @@ transaction, so the writes and their audit rows commit or roll back together.
 They also require an audit scope, exactly like the hooks. `update_many`
 cannot change a row's primary key: a `values` model that sets a key column is
 rejected, because the trail is keyed by the row's existing key.
+
+`audited_upsert` and `audited_save_many` can create or update per row, so they
+classify each row by reading the table before and after the write, never by
+driver return values. An affected-row count means different things on MySQL and
+Postgres, but "the key was absent before and present after" means a create
+everywhere.
 
 `insert_many` needs the inserted rows to write their `create` audit rows. On
 Postgres and SQLite it reads them back with `RETURNING`. MySQL has no

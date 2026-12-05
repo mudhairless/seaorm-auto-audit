@@ -208,6 +208,46 @@ async fn bulk_delete(
     ))
 }
 
+#[derive(Deserialize)]
+struct BulkUpsertBody {
+    list_name: String,
+    items: Vec<BulkUpsertItem>,
+}
+
+#[derive(Deserialize)]
+struct BulkUpsertItem {
+    id: Uuid,
+    title: String,
+    body: Option<String>,
+    secret_token: Option<String>,
+    internal_note: Option<String>,
+}
+
+async fn bulk_upsert(
+    State(db): State<DatabaseConnection>,
+    Json(body): Json<BulkUpsertBody>,
+) -> ApiResult {
+    let models = body
+        .items
+        .into_iter()
+        .map(|item| notes::Model {
+            id: item.id,
+            list_name: body.list_name.clone(),
+            title: item.title,
+            body: item.body,
+            secret_token: item.secret_token,
+            internal_note: item.internal_note,
+        })
+        .collect::<Vec<_>>();
+    let txn = db.begin().await.map_err(server_error)?;
+    let result = seaorm_auto_audit::audited_upsert::<Entity, _>(&txn, models)
+        .await
+        .map_err(server_error)?;
+    txn.commit().await.map_err(server_error)?;
+    let ids = result.iter().map(|model| model.id).collect::<Vec<_>>();
+    Ok((StatusCode::OK, Json(json!({ "ids": ids }))))
+}
+
 async fn read_note(State(db): State<DatabaseConnection>, Path(id): Path<Uuid>) -> ApiResult {
     let model = Entity::find_by_id(id)
         .one(&db)
@@ -306,6 +346,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/notes/bulk", post(bulk_create))
         .route("/notes/bulk-update", post(bulk_update))
         .route("/notes/bulk-delete", post(bulk_delete))
+        .route("/notes/bulk-upsert", post(bulk_upsert))
         .route(
             "/notes/{id}",
             get(read_note).put(update_note).delete(delete_note),

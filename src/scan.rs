@@ -36,11 +36,14 @@ use std::path::{Path, PathBuf};
 /// The write styles that skip SeaORM's lifecycle hooks.
 pub const FORBIDDEN_PATTERNS: &[&str] = &[
     "Entity::insert(",
+    "Entity::insert::<",
     "Entity::insert_many",
     "Entity::update(",
+    "Entity::update::<",
     "Entity::update_many",
     "Entity::delete_many",
     "Entity::delete_by_id",
+    "Query::insert(",
     "update_without_returning",
 ];
 

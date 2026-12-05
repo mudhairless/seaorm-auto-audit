@@ -277,3 +277,39 @@ fn audit_ids_compare_and_order_as_their_text() {
     set.insert(AuditId::from(7_i64));
     assert!(set.contains(&AuditId::from(7_i64)));
 }
+
+#[test]
+fn audit_ids_compare_both_ways_with_strings_and_borrow_as_str() {
+    let id = AuditId::from("widget-7");
+
+    // Forward and reverse string comparisons.
+    assert!(id == "widget-7");
+    assert!("widget-7" == id);
+    let text: &str = "widget-7";
+    assert!(id == text);
+    assert!(text == id);
+    assert!("other" != id);
+    assert!(id != "other");
+
+    // AsRef<str>.
+    let as_ref: &str = id.as_ref();
+    assert_eq!(as_ref, "widget-7");
+
+    // Borrow<str> lets a HashMap keyed by AuditId be looked up by &str.
+    let mut map = std::collections::HashMap::new();
+    map.insert(AuditId::from("widget-7"), 42);
+    map.insert(AuditId::from("widget-9"), 99);
+    assert_eq!(map.get("widget-7"), Some(&42));
+    assert_eq!(map.get("widget-9"), Some(&99));
+    assert_eq!(map.get("missing"), None);
+}
+
+#[test]
+fn audit_id_reverse_equality_with_str_and_str_ref() {
+    let id = AuditId::from("widget-7");
+    let s: &str = "widget-7";
+    // Explicitly exercises PartialEq<AuditId> for &str and for str.
+    assert!(<str as PartialEq<AuditId>>::eq(s, &id));
+    assert!(<&str as PartialEq<AuditId>>::eq(&s, &id));
+    assert!(!<str as PartialEq<AuditId>>::eq("other", &id));
+}
