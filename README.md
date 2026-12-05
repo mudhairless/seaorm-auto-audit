@@ -185,6 +185,43 @@ The macro writes the four hook methods, each of which calls the shared helper
 and nothing else. Writing them by hand works just as well — the logic stays in
 the crate either way.
 
+To run your own code as part of an audited write, pass options after the two
+type arguments. Each option is a closure or a path to an async function, at
+most once, in any order:
+
+```rust
+seaorm_auto_audit::impl_audit_hooks!(Post::Entity, Post::ActiveModel,
+    after_create: |model, db| async move {
+        // runs after the create audit row is written
+        Ok(())
+    },
+    after_update: |model, db| async move { Ok(()) },
+    after_delete: |am, db| async move { Ok(()) },
+    before_update: |am, db| async move {
+        // may modify `am`; the returned model is saved and audited
+        Ok(am)
+    },
+);
+```
+
+The four options are:
+
+- `after_create` / `after_update`: run in `after_save` for an insert or an
+  update, after the standard audit logic. Signature:
+  `Fn(&Model, &C) -> Future<Output = Result<(), DbErr>>`.
+- `after_delete`: runs in `after_delete`, after the standard audit logic.
+  Signature: `Fn(&ActiveModel, &C) -> Future<Output = Result<(), DbErr>>`.
+- `before_update`: runs in `before_save` for an update (never for an insert),
+  after the standard `before_save` logic (so the before-state stash is already
+  taken). Signature:
+  `Fn(ActiveModel, &C) -> Future<Output = Result<ActiveModel, DbErr>>`; the
+  returned active model is the one that gets saved.
+
+The standard audit logic runs first, then your function, inside the same
+transaction as the write. An error from your function makes the whole audited
+write fail and rolls the data change and its audit row back together. They are
+extensions of the audited write, not fire-and-forget side effects.
+
 If the entities are generated (sea-orm-codegen), keep the hooks in a
 hand-written module rather than in the generated file: the file is rewritten
 on every regeneration. Exactly one `impl ActiveModelBehavior` may exist per

@@ -9,6 +9,11 @@ bump could carry a deliberate behavior change, listed under Changed.
 
 ### Added
 
+- `impl_audit_hooks!` accepts optional `after_create`, `after_update`,
+  `after_delete`, and `before_update` hooks. The generated hook runs the
+  standard audit logic first, then the caller's function, in the same
+  transaction; an error rolls the write and its audit row back together.
+  `before_update` may modify the active model before it is saved.
 - `audited_upsert` and `audited_save_many` bulk wrappers for writes that may
   create or update per row. Each row is classified by reading the table before
   and after the write (never by driver return values), records a create or

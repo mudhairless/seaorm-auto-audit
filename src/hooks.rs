@@ -697,8 +697,45 @@ where
 /// // in the entity module, replacing `impl ActiveModelBehavior for ActiveModel {}`
 /// seaorm_auto_audit::impl_audit_hooks!(users::Entity, users::ActiveModel);
 /// ```
+///
+/// # Options
+///
+/// Options may follow the two type arguments, each at most once, in any order.
+/// Each value is a closure or a path to an async function. The generated hooks
+/// run the standard audit logic first, then the caller's function, inside the
+/// same transaction as the write. An error from the caller's function rolls the
+/// write and its audit row back together, so these are extensions of the audited
+/// write, not fire-and-forget side effects.
+///
+/// ```ignore
+/// seaorm_auto_audit::impl_audit_hooks!(Post::Entity, Post::ActiveModel,
+///     after_create: |model, db| async move {
+///         // runs after the create audit row is written
+///         Ok(())
+///     },
+///     after_update: |model, db| async move { Ok(()) },
+///     after_delete: |am, db| async move { Ok(()) },
+///     before_update: |am, db| async move {
+///         // may modify `am`; the returned model is saved and audited
+///         Ok(am)
+///     },
+/// );
+/// ```
+///
+/// - `after_create`: runs in `after_save` for an insert, after the standard
+///   audit logic. Signature: `Fn(&Model, &C) -> Future<Output = Result<(), DbErr>>`.
+/// - `after_update`: runs in `after_save` for an update, after the standard
+///   audit logic. Same signature as `after_create`.
+/// - `after_delete`: runs in `after_delete`, after the standard audit logic.
+///   Signature: `Fn(&ActiveModel, &C) -> Future<Output = Result<(), DbErr>>`.
+/// - `before_update`: runs in `before_save` for an update (never for an
+///   insert), after the standard `before_save` logic (so the before-state stash
+///   is already taken). Signature:
+///   `Fn(ActiveModel, &C) -> Future<Output = Result<ActiveModel, DbErr>>`; the
+///   returned active model is the one that gets saved.
 #[macro_export]
 macro_rules! impl_audit_hooks {
+    // No options: keep expanding exactly as before.
     ($entity:ty, $active_model:ty) => {
         #[$crate::async_trait::async_trait]
         impl sea_orm::ActiveModelBehavior for $active_model {
@@ -734,5 +771,217 @@ macro_rules! impl_audit_hooks {
                 $crate::after_delete::<$entity, _>(self, db).await
             }
         }
+    };
+
+    // Options form: delegate to the parser.
+    ($entity:ty, $active_model:ty, $($rest:tt)+) => {
+        $crate::impl_audit_hooks!(
+            @parse $entity, $active_model,
+            before_update = [],
+            after_create = [],
+            after_update = [],
+            after_delete = [];
+            $($rest)+
+        );
+    };
+
+    (@parse $entity:ty, $active_model:ty,
+        before_update = [],
+        after_create = [$($ac:tt)*],
+        after_update = [$($au:tt)*],
+        after_delete = [$($ad:tt)*];
+        before_update : $handler:expr $(, $($rest:tt)*)?
+    ) => {
+        $crate::impl_audit_hooks!(
+            @parse $entity, $active_model,
+            before_update = [$handler],
+            after_create = [$($ac)*],
+            after_update = [$($au)*],
+            after_delete = [$($ad)*];
+            $($($rest)*)?
+        );
+    };
+
+    (@parse $entity:ty, $active_model:ty,
+        before_update = [$($bu:tt)*],
+        after_create = [],
+        after_update = [$($au:tt)*],
+        after_delete = [$($ad:tt)*];
+        after_create : $handler:expr $(, $($rest:tt)*)?
+    ) => {
+        $crate::impl_audit_hooks!(
+            @parse $entity, $active_model,
+            before_update = [$($bu)*],
+            after_create = [$handler],
+            after_update = [$($au)*],
+            after_delete = [$($ad)*];
+            $($($rest)*)?
+        );
+    };
+
+    (@parse $entity:ty, $active_model:ty,
+        before_update = [$($bu:tt)*],
+        after_create = [$($ac:tt)*],
+        after_update = [],
+        after_delete = [$($ad:tt)*];
+        after_update : $handler:expr $(, $($rest:tt)*)?
+    ) => {
+        $crate::impl_audit_hooks!(
+            @parse $entity, $active_model,
+            before_update = [$($bu)*],
+            after_create = [$($ac)*],
+            after_update = [$handler],
+            after_delete = [$($ad)*];
+            $($($rest)*)?
+        );
+    };
+
+    (@parse $entity:ty, $active_model:ty,
+        before_update = [$($bu:tt)*],
+        after_create = [$($ac:tt)*],
+        after_update = [$($au:tt)*],
+        after_delete = [];
+        after_delete : $handler:expr $(, $($rest:tt)*)?
+    ) => {
+        $crate::impl_audit_hooks!(
+            @parse $entity, $active_model,
+            before_update = [$($bu)*],
+            after_create = [$($ac)*],
+            after_update = [$($au)*],
+            after_delete = [$handler];
+            $($($rest)*)?
+        );
+    };
+
+    // All options parsed (slots are empty or filled).
+    (@parse $entity:ty, $active_model:ty,
+        before_update = [$($bu:tt)*],
+        after_create = [$($ac:tt)*],
+        after_update = [$($au:tt)*],
+        after_delete = [$($ad:tt)*];
+        $(,)?
+    ) => {
+        $crate::impl_audit_hooks!(
+            @emit $entity, $active_model,
+            before_update = [$($bu)*],
+            after_create = [$($ac)*],
+            after_update = [$($au)*],
+            after_delete = [$($ad)*];
+        );
+    };
+
+    (@emit $entity:ty, $active_model:ty,
+        before_update = [$($bu:tt)*],
+        after_create = [$($ac:tt)*],
+        after_update = [$($au:tt)*],
+        after_delete = [$($ad:tt)*];
+    ) => {
+        #[$crate::async_trait::async_trait]
+        impl sea_orm::ActiveModelBehavior for $active_model {
+            async fn before_save<C>(self, db: &C, insert: bool) -> Result<Self, sea_orm::DbErr>
+            where
+                C: sea_orm::ConnectionTrait,
+            {
+                let am = $crate::before_save::<$entity, _>(self, db, insert).await?;
+                $crate::impl_audit_hooks!(@opt_before_update am, db, insert; $($bu)*)
+            }
+
+            async fn after_save<C>(
+                model: <Self::Entity as sea_orm::EntityTrait>::Model,
+                db: &C,
+                insert: bool,
+            ) -> Result<<Self::Entity as sea_orm::EntityTrait>::Model, sea_orm::DbErr>
+            where
+                C: sea_orm::ConnectionTrait,
+            {
+                let model = $crate::after_save::<$entity, _>(model, db, insert).await?;
+                if insert {
+                    $crate::impl_audit_hooks!(@opt_after_create model, db; $($ac)*);
+                } else {
+                    $crate::impl_audit_hooks!(@opt_after_update model, db; $($au)*);
+                }
+                Ok(model)
+            }
+
+            async fn before_delete<C>(self, db: &C) -> Result<Self, sea_orm::DbErr>
+            where
+                C: sea_orm::ConnectionTrait,
+            {
+                $crate::before_delete::<$entity, _>(self, db).await
+            }
+
+            async fn after_delete<C>(self, db: &C) -> Result<Self, sea_orm::DbErr>
+            where
+                C: sea_orm::ConnectionTrait,
+            {
+                let am = $crate::after_delete::<$entity, _>(self, db).await?;
+                $crate::impl_audit_hooks!(@opt_after_delete am, db; $($ad)*)
+            }
+        }
+    };
+
+    (@opt_before_update $am:ident, $db:ident, $insert:ident; $handler:expr) => {
+        if $insert {
+            Ok($am)
+        } else {
+            fn __call<'a, F, Fut, A, C>(f: F, am: A, db: &'a C) -> Fut
+            where
+                F: FnOnce(A, &'a C) -> Fut,
+                Fut: ::core::future::Future<Output = Result<A, sea_orm::DbErr>> + 'a,
+                C: sea_orm::ConnectionTrait,
+            {
+                f(am, db)
+            }
+            __call($handler, $am, $db).await
+        }
+    };
+    (@opt_before_update $am:ident, $db:ident, $insert:ident;) => {
+        Ok($am)
+    };
+
+    (@opt_after_create $model:ident, $db:ident; $handler:expr) => {
+        {
+            fn __call<'a, F, Fut, M, C>(f: F, model: &'a M, db: &'a C) -> Fut
+            where
+                F: FnOnce(&'a M, &'a C) -> Fut,
+                Fut: ::core::future::Future<Output = Result<(), sea_orm::DbErr>> + 'a,
+                C: sea_orm::ConnectionTrait,
+            {
+                f(model, db)
+            }
+            __call($handler, &$model, $db).await?;
+        }
+    };
+    (@opt_after_create $model:ident, $db:ident;) => {};
+
+    (@opt_after_update $model:ident, $db:ident; $handler:expr) => {
+        {
+            fn __call<'a, F, Fut, M, C>(f: F, model: &'a M, db: &'a C) -> Fut
+            where
+                F: FnOnce(&'a M, &'a C) -> Fut,
+                Fut: ::core::future::Future<Output = Result<(), sea_orm::DbErr>> + 'a,
+                C: sea_orm::ConnectionTrait,
+            {
+                f(model, db)
+            }
+            __call($handler, &$model, $db).await?;
+        }
+    };
+    (@opt_after_update $model:ident, $db:ident;) => {};
+
+    (@opt_after_delete $am:ident, $db:ident; $handler:expr) => {{
+        fn __call<'a, F, Fut, A, C>(f: F, am: &'a A, db: &'a C) -> Fut
+        where
+            F: FnOnce(&'a A, &'a C) -> Fut,
+            Fut: ::core::future::Future<Output = Result<(), sea_orm::DbErr>> + 'a,
+            C: sea_orm::ConnectionTrait,
+        {
+            f(am, db)
+        }
+        __call($handler, &$am, $db).await?;
+        Ok($am)
+    }};
+    (@opt_after_delete $am:ident, $db:ident;) => {
+        Ok($am)
     };
 }
