@@ -303,3 +303,13 @@ fn audit_ids_compare_both_ways_with_strings_and_borrow_as_str() {
     assert_eq!(map.get("widget-9"), Some(&99));
     assert_eq!(map.get("missing"), None);
 }
+
+#[test]
+fn audit_id_reverse_equality_with_str_and_str_ref() {
+    let id = AuditId::from("widget-7");
+    let s: &str = "widget-7";
+    // Explicitly exercises PartialEq<AuditId> for &str and for str.
+    assert!(<str as PartialEq<AuditId>>::eq(s, &id));
+    assert!(<&str as PartialEq<AuditId>>::eq(&s, &id));
+    assert!(!<str as PartialEq<AuditId>>::eq("other", &id));
+}

@@ -509,6 +509,53 @@ fn the_binary_rejects_allow_without_a_path() {
 }
 
 #[test]
+fn the_binary_rejects_an_unknown_format() {
+    let directory = TempDir::new().expect("a temporary directory");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_seaorm-auto-audit-check"))
+        .arg("--format")
+        .arg("xml")
+        .arg(directory.path())
+        .output()
+        .expect("the checker should run");
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("unknown format `xml`"), "{stderr}");
+}
+
+#[test]
+fn the_binary_rejects_format_without_a_value() {
+    let directory = TempDir::new().expect("a temporary directory");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_seaorm-auto-audit-check"))
+        .arg(directory.path())
+        .arg("--format")
+        .output()
+        .expect("the checker should run");
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("--format needs a value"), "{stderr}");
+}
+
+#[test]
+fn the_binary_rejects_a_non_rust_file_root() {
+    let directory = TempDir::new().expect("a temporary directory");
+    let file = directory.path().join("notes.txt");
+    std::fs::write(&file, "hello").expect("the file should be written");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_seaorm-auto-audit-check"))
+        .arg(&file)
+        .output()
+        .expect("the checker should run");
+
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("nothing was scanned"), "{stderr}");
+}
+
+#[test]
 fn the_binary_rejects_a_path_that_does_not_exist() {
     let directory = TempDir::new().expect("a temporary directory");
     let missing = directory.path().join("no_such_dir");
@@ -582,6 +629,59 @@ fn the_binary_reports_version() {
     assert_eq!(output.status.code(), Some(0));
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     assert_eq!(stdout, env!("CARGO_PKG_VERSION"));
+}
+
+#[test]
+fn the_binary_accepts_a_single_clean_rust_file_root() {
+    let directory = TempDir::new().expect("a temporary directory");
+    let file = directory.path().join("lib.rs");
+    std::fs::write(&file, "pub fn ok() {}\n").expect("the file should be written");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_seaorm-auto-audit-check"))
+        .arg(&file)
+        .output()
+        .expect("the checker should run");
+
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.trim().is_empty(), "{stderr}");
+}
+
+#[test]
+fn the_binary_scans_nested_directories() {
+    let directory = TempDir::new().expect("a temporary directory");
+    let nested = directory.path().join("src").join("deep");
+    std::fs::create_dir_all(&nested).expect("the nested directory");
+    std::fs::write(nested.join("lib.rs"), "pub fn ok() {}\n").expect("the file should be written");
+    std::fs::write(directory.path().join("main.rs"), "fn main() {}\n")
+        .expect("the file should be written");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_seaorm-auto-audit-check"))
+        .arg(directory.path())
+        .output()
+        .expect("the checker should run");
+
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.trim().is_empty(), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_binary_skips_symlinks_while_counting() {
+    let directory = TempDir::new().expect("a temporary directory");
+    let real = directory.path().join("real.rs");
+    std::fs::write(&real, "pub fn ok() {}\n").expect("the file should be written");
+    std::os::unix::fs::symlink(&real, directory.path().join("link.rs")).expect("the symlink");
+
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_seaorm-auto-audit-check"))
+        .arg(directory.path())
+        .output()
+        .expect("the checker should run");
+
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.trim().is_empty(), "{stderr}");
 }
 
 #[test]

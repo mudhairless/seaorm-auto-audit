@@ -397,3 +397,20 @@ async fn a_builder_with_one_rule_set_builds() {
         .expect("builds");
     assert_eq!(age, PrunePolicy::older_than(Duration::from_secs(60)));
 }
+
+#[tokio::test]
+async fn a_dry_run_and_delete_on_no_matching_rows_return_empty() {
+    let (_dir, db) = fresh_db().await;
+
+    let dry = prune(&db, &PrunePolicy::keep_latest(10), PruneMode::DryRun)
+        .await
+        .expect("a dry run on an empty table");
+    assert!(dry.is_empty(), "nothing to report");
+
+    insert_audit(&db, "1", "2020-01-01T00:00:00+00:00").await;
+    let deleted = prune(&db, &PrunePolicy::keep_latest(10), PruneMode::Delete)
+        .await
+        .expect("a delete with no rows beyond the keep count");
+    assert!(deleted.is_empty(), "nothing to delete");
+    assert_eq!(audit_count(&db).await, 1, "the kept row remains");
+}
